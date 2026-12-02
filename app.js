@@ -69,7 +69,7 @@ function criarApp() {
             callback(null, !origem || origensPermitidas.has(origem));
         },
         credentials: true,
-        allowedHeaders: ['Authorization', 'Content-Type', 'X-Request-Id', 'Idempotency-Key'],
+        allowedHeaders: ['Authorization', 'Content-Type', 'X-Request-Id', 'Idempotency-Key', 'X-Senha-Confirmacao', 'senha_confirmacao'],
         exposedHeaders: ['X-Request-Id']
     }));
 

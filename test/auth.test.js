@@ -154,7 +154,7 @@ describe('login', () => {
     test('cliente entra com CNPJ (com ou sem pontuação) e recebe { token, usuario }', async () => {
         const resposta = await login(CNPJ_CLIENTE).expect(200);
         assert.deepEqual(Object.keys(resposta.body).sort(), ['token', 'usuario']);
-        assert.deepEqual(Object.keys(resposta.body.usuario).sort(), ['email', 'id', 'nome', 'pode_gerenciar_equipe', 'tipo']);
+        assert.deepEqual(Object.keys(resposta.body.usuario).sort(), ['email', 'id', 'nome', 'pode_excluir', 'pode_gerenciar_equipe', 'tipo']);
         assert.equal(resposta.body.usuario.tipo, 'cliente');
         await login('11222333000181').expect(200);
         await request(app).get('/api/v1/auth/me').set('Authorization', `Bearer ${resposta.body.token}`).expect(200);

@@ -54,6 +54,33 @@ function criarLimitadorLoginPar(limite = config.limites.login) {
 }
 const limitadorLogin = criarLimitadorLoginPar();
 
+// Senha de confirmação das exclusões (middlewares/confirmacaoExclusao.js): mesmo limite e janela do login (LOGIN_LIMITE,
+// padrão 10 senhas erradas em 15 min), por usuário logado. Só a senha errada conta: com a senha certa a requisição não
+// conta, mesmo que a exclusão termine em 404 ou 409, e a chave é zerada (como num login certo).
+function criarLimitadorSenhaConfirmacao(limite = config.limites.login) {
+    const chave = (req) => `exclusao:${req.usuario ? req.usuario.id : ipKeyGenerator(req.ip)}`;
+    const limitador = rateLimit({
+        windowMs: 15 * 60 * 1000,
+        limit: limite,
+        keyGenerator: chave,
+        skipSuccessfulRequests: true,
+        requestWasSuccessful: (req) => req.senhaConfirmada === true,
+        standardHeaders: 'draft-8',
+        legacyHeaders: false,
+        message: corpoErro(429, {
+            mensagem: 'Muitas tentativas com a senha errada. Tente novamente em alguns minutos.',
+            codigo: 'MUITAS_TENTATIVAS'
+        })
+    });
+    return (req, res, next) => {
+        res.on('finish', () => {
+            if (req.senhaConfirmada === true) Promise.resolve(limitador.resetKey(chave(req))).catch(() => {});
+        });
+        return limitador(req, res, next);
+    };
+}
+const limitadorSenhaConfirmacao = criarLimitadorSenhaConfirmacao();
+
 // Por IP somando todos os identificadores (LOGIN_LIMITE_IP, padrão 100 em 15 min): trava larga contra quem testa
 // muitos CNPJs do mesmo IP. Só as falhas contam.
 const limitadorLoginIp = rateLimit({
@@ -245,7 +272,7 @@ function tratarErros(erro, req, res, next) {
 }
 
 module.exports = {
-    limitadorGlobal, limitadorLogin, limitadorLoginIp, criarLimitadorLoginPar, limitadorLoginIdentificador, criarLimitadorLoginIdentificador, limitadorCadastro, limitadorEventos, limitadorCep, limitadorCnpj, limitadorImagemLink,
+    limitadorGlobal, limitadorLogin, limitadorLoginIp, criarLimitadorLoginPar, limitadorSenhaConfirmacao, criarLimitadorSenhaConfirmacao, limitadorLoginIdentificador, criarLimitadorLoginIdentificador, limitadorCadastro, limitadorEventos, limitadorCep, limitadorCnpj, limitadorImagemLink,
     limitadorRedefinicaoGerar, limitadorRedefinicaoPublica, criarLimitadorRedefinicaoPublica,
     limitadorPedidoSenhaIp, limitadorPedidoSenhaCnpj, criarLimitadorPedidoSenhaIp, criarLimitadorPedidoSenhaCnpj,
     exigirBanco, rotaNaoEncontrada, tratarErros

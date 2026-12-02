@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const request = require('supertest');
-const { prepararApp, criarUsuario, config } = require('./ajuda');
+const { prepararApp, criarUsuario, config, confirmar } = require('./ajuda');
 
 const PNG = Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
@@ -20,7 +20,9 @@ let idCategoria;
 
 const api = (metodo, rota, auth) => {
     const chamada = request(app)[metodo](`/api/v1${rota}`);
-    return auth ? chamada.set('Authorization', auth) : chamada;
+    if (!auth) return chamada;
+    // Exclusões pedem a senha de login (senha_confirmacao).
+    return metodo === 'delete' ? chamada.set('Authorization', auth).set(...confirmar()) : chamada.set('Authorization', auth);
 };
 const salvar = (chave, corpo, auth = equipe.auth) => api('put', `/cms/blocos/${chave}`, auth).send(corpo);
 const enviarImagem = (conteudo = PNG, nome = 'foto.png', tipo = 'image/png', auth = equipe.auth) =>
@@ -299,9 +301,18 @@ describe('home.marcas', () => {
         await salvar('home.marcas', { conteudo: {} }).expect(422);
     });
 
-    test('cor fora da lista é recusada', async () => {
-        for (const cor of ['amarelo', 'Azul', '#ff0000', undefined, null]) {
-            const resposta = await salvar('home.marcas', { conteudo: { itens: [item({ cor })] } }).expect(422);
+    test('cor: nome da lista (como antes) ou #RRGGBB (guardado em minúsculas)', async () => {
+        const salvos = async () => (await api('get', '/cms/blocos/home.marcas', equipe.auth).expect(200)).body.bloco.conteudo.itens.map((i) => i.cor);
+        await salvar('home.marcas', { conteudo: { itens: [item({ cor: 'azul-escuro' })] } }).expect(200);
+        assert.deepEqual(await salvos(), ['azul-escuro']);
+        await salvar('home.marcas', { conteudo: { itens: [item({ cor: '#1A2b3C' }), item({ marca_slug: 'palmolive', cor: '#ff0000' })] } }).expect(200);
+        assert.deepEqual(await salvos(), ['#1a2b3c', '#ff0000']);
+    });
+
+    test('cor inválida: 400 "cor deve ser um dos nomes da lista ou um código #RRGGBB" (inclui #fff de 3 dígitos)', async () => {
+        for (const cor of ['amarelo', 'Azul', '#fff', '#12345', '#1234567', '#gggggg', 'ff0000', ' #ff0000', undefined, null, 123]) {
+            const resposta = await salvar('home.marcas', { conteudo: { itens: [item({ cor })] } }).expect(400);
+            assert.equal(resposta.body.mensagem, 'cor deve ser um dos nomes da lista ou um código #RRGGBB', String(cor));
             assert.deepEqual(campos(resposta), ['conteudo.itens[0].cor'], String(cor));
         }
     });

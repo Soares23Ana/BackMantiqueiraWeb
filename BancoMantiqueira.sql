@@ -527,6 +527,7 @@ CREATE TABLE `usuarios` (
   `telefone` varchar(20) DEFAULT NULL,
   `tipo` enum('cliente','equipe') NOT NULL DEFAULT 'cliente',
   `pode_gerenciar_equipe` tinyint(1) NOT NULL DEFAULT '0',
+  `pode_excluir` tinyint(1) NOT NULL DEFAULT '0' COMMENT 'Pode excluir (banners, campanhas, CMS, mapas, notas, fotos e produtos sem pedido), sempre com a senha',
   `ativo` tinyint(1) NOT NULL DEFAULT '1',
   `cargo` varchar(50) DEFAULT NULL,
   `criado_em` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -534,7 +535,8 @@ CREATE TABLE `usuarios` (
   UNIQUE KEY `email` (`email`),
   UNIQUE KEY `uk_usuarios_cnpj` (`cnpj`),
   CONSTRAINT `ck_usuarios_cnpj` CHECK (((`cnpj` is null) or regexp_like(`cnpj`,_utf8mb4'^[0-9A-Z]{12}[0-9]{2}$',_utf8mb4'c'))),
-  CONSTRAINT `ck_usuarios_marca_equipe` CHECK (((`tipo` = _utf8mb4'equipe') or (`pode_gerenciar_equipe` = false)))
+  CONSTRAINT `ck_usuarios_marca_equipe` CHECK (((`tipo` = _utf8mb4'equipe') or (`pode_gerenciar_equipe` = false))),
+  CONSTRAINT `ck_usuarios_pode_excluir_equipe` CHECK (((`tipo` = _utf8mb4'equipe') or (`pode_excluir` = false)))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 SET FOREIGN_KEY_CHECKS = 1;
@@ -574,4 +576,5 @@ INSERT INTO schema_migrations (versao, nome, checksum) VALUES
 ('031', 'mapas_erp', 'c5774406c79cd6640b769d95daa5647712b303ea42a7a82c23b11761ff3aa928'),
 ('032', 'importacoes_lote', '24c71141213eeceae39a5506008195a10faaca2269a37713b545331f48f0652b'),
 ('033', 'mapa_marcas_nome', '9d5db7450282701ed7fd6b1cb78f005b349f0633ae1ba462d329676efdca06f8'),
-('034', 'nome_manual', 'c7e720b8dc17b1b8ad265a3bf7f057a2771d58f83d794b4aea324576782efc68');
+('034', 'nome_manual', 'c7e720b8dc17b1b8ad265a3bf7f057a2771d58f83d794b4aea324576782efc68'),
+('035', 'pode_excluir', '5b3f609df05a7710abccf01cdd10dcc82dd947c82e26cdcd1923921fd93d3d1c');

@@ -153,7 +153,7 @@ function validarCadastroCliente(corpo) {
 function validarUsuarioEquipe(corpo, { parcial = false } = {}) {
     exigirObjeto(corpo);
     const v = criarValidador();
-    v.camposPermitidos(corpo, ['nome', 'email', 'senha', 'cargo', 'telefone', 'pode_gerenciar_equipe', 'ativo']);
+    v.camposPermitidos(corpo, ['nome', 'email', 'senha', 'cargo', 'telefone', 'pode_gerenciar_equipe', 'pode_excluir', 'ativo']);
     const enviado = (campo) => !parcial || corpo[campo] !== undefined;
     const dados = {};
 
@@ -162,7 +162,7 @@ function validarUsuarioEquipe(corpo, { parcial = false } = {}) {
     if (enviado('senha')) dados.senha = v.senha(corpo.senha);
     if (corpo.cargo !== undefined) dados.cargo = v.texto(corpo.cargo, 'cargo', { maximo: 50, obrigatorio: false, rotulo: 'O cargo' });
     if (corpo.telefone !== undefined) dados.telefone = v.telefone(corpo.telefone, 'telefone', { obrigatorio: false });
-    for (const campo of ['pode_gerenciar_equipe', 'ativo']) {
+    for (const campo of ['pode_gerenciar_equipe', 'pode_excluir', 'ativo']) {
         if (corpo[campo] !== undefined) {
             if (typeof corpo[campo] !== 'boolean') v.erro(campo, `O campo ${campo} deve ser true ou false.`);
             dados[campo] = corpo[campo];

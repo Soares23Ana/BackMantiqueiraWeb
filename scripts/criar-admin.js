@@ -74,6 +74,7 @@ async function criarAdmin({ nome, email, senha }) {
             tipo: 'equipe',
             ativo: true,
             pode_gerenciar_equipe: true,
+            pode_excluir: true,
             cnpj: null
         });
     }, { esperaSegundos: 10 });

@@ -1,7 +1,7 @@
 const { test, before, after, describe } = require('node:test');
 const assert = require('node:assert/strict');
 const request = require('supertest');
-const { prepararApp, criarUsuario } = require('./ajuda');
+const { prepararApp, criarUsuario, confirmar } = require('./ajuda');
 
 const PNG = Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
@@ -38,7 +38,9 @@ after(async () => {
 
 const api = (metodo, url, usuario) => {
     const req = request(app)[metodo](`/api/v1${url}`);
-    return usuario ? req.set('Authorization', usuario.auth) : req;
+    if (!usuario) return req;
+    // Exclusões pedem a senha de login (senha_confirmacao).
+    return metodo === 'delete' ? req.set('Authorization', usuario.auth).set(...confirmar()) : req.set('Authorization', usuario.auth);
 };
 const idCliente = () => cliente.usuario.id_usuario;
 const trilha = async (query = '') => (await api('get', `/auditoria${query}`, gestor).expect(200)).body;

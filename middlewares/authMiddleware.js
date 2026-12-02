@@ -27,7 +27,7 @@ async function carregarUsuario(token) {
     // Carregado aqui para evitar dependência circular com os models na inicialização.
     const { Usuario } = require('../models');
     const usuario = await Usuario.findByPk(payload.id, {
-        attributes: ['id_usuario', 'nome', 'email', 'tipo', 'pode_gerenciar_equipe', 'ativo', 'senha_alterada_em']
+        attributes: ['id_usuario', 'nome', 'email', 'tipo', 'pode_gerenciar_equipe', 'pode_excluir', 'ativo', 'senha_alterada_em']
     });
     if (!usuario || !usuario.ativo) {
         return null;
@@ -40,7 +40,8 @@ async function carregarUsuario(token) {
         nome: usuario.nome,
         email: usuario.email,
         tipo: usuario.tipo,
-        pode_gerenciar_equipe: usuario.pode_gerenciar_equipe
+        pode_gerenciar_equipe: usuario.pode_gerenciar_equipe,
+        pode_excluir: usuario.pode_excluir
     };
 }
 

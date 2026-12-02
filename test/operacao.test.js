@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const request = require('supertest');
-const { prepararApp, criarUsuario } = require('./ajuda');
+const { prepararApp, criarUsuario, confirmar } = require('./ajuda');
 
 const CSV = fs.readFileSync(path.join(__dirname, 'fixtures', 'catalogo_legado.csv'));
 const PNG = Buffer.from(
@@ -298,10 +298,10 @@ describe('CMS: banners', () => {
     test('exclui o banner e a imagem', async () => {
         const todos = (await request(app).get('/api/v1/cms/todos').set('Authorization', equipe.auth)).body.banners;
         for (const banner of todos) {
-            await request(app).delete(`/api/v1/cms/${banner.id_banner}`).set('Authorization', equipe.auth).expect(200);
+            await request(app).delete(`/api/v1/cms/${banner.id_banner}`).set('Authorization', equipe.auth).set(...confirmar()).expect(200);
             assert.equal(fs.existsSync(arquivoDoUpload(banner.imagem_url)), false);
         }
-        await request(app).delete(`/api/v1/cms/${ids.a}`).set('Authorization', equipe.auth).expect(404);
+        await request(app).delete(`/api/v1/cms/${ids.a}`).set('Authorization', equipe.auth).set(...confirmar()).expect(404);
     });
 });
 
@@ -322,8 +322,8 @@ describe('CMS: blocos de conteúdo', () => {
         await request(app).put('/api/v1/cms/blocos/Chave Inválida').set('Authorization', equipe.auth).send({ conteudo: 'x' }).expect(422);
         await request(app).put('/api/v1/cms/blocos/sobre').set('Authorization', equipe.auth).send({}).expect(422);
         await request(app).put('/api/v1/cms/blocos/sobre').set('Authorization', cliente.auth).send({ conteudo: 'x' }).expect(403);
-        await request(app).delete('/api/v1/cms/blocos/politica-de-entrega').set('Authorization', equipe.auth).expect(200);
-        await request(app).delete('/api/v1/cms/blocos/politica-de-entrega').set('Authorization', equipe.auth).expect(404);
+        await request(app).delete('/api/v1/cms/blocos/politica-de-entrega').set('Authorization', equipe.auth).set(...confirmar()).expect(200);
+        await request(app).delete('/api/v1/cms/blocos/politica-de-entrega').set('Authorization', equipe.auth).set(...confirmar()).expect(404);
     });
 
     test('PATCH { ativo } liga e desliga o bloco sem mexer no conteúdo', async () => {
@@ -348,7 +348,7 @@ describe('CMS: blocos de conteúdo', () => {
         await request(app).patch('/api/v1/cms/blocos/nao-existe').set('Authorization', equipe.auth).send({ ativo: true }).expect(404);
         await request(app).patch(url).set('Authorization', cliente.auth).send({ ativo: false }).expect(403);
         await request(app).patch(url).send({ ativo: false }).expect(401);
-        await request(app).delete(url).set('Authorization', equipe.auth).expect(200);
+        await request(app).delete(url).set('Authorization', equipe.auth).set(...confirmar()).expect(200);
     });
 });
 

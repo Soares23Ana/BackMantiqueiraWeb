@@ -118,7 +118,7 @@ As demais rotas de envio ficam bem com `client_max_body_size 25m` (planilha de 5
 
 ## 2. Banco de dados e migrations
 
-A estrutura do banco é versionada em `migrations/` (`001` a `034`: `001_*.sql`, `002_*.js`, ...). A API **não altera o banco sozinha** (o `sequelize.sync()` foi removido).
+A estrutura do banco é versionada em `migrations/` (`001` a `035`: `001_*.sql`, `002_*.js`, ...). A API **não altera o banco sozinha** (o `sequelize.sync()` foi removido).
 
 ```bash
 npm run preparar        # O COMANDO A RODAR: migrations pendentes + carga dos mapas do ERP e das abreviações
@@ -147,6 +147,8 @@ A `013_cnpj_alfanumerico` passa a aceitar o CNPJ alfanumérico da Receita: a res
 **Migration 031 (mapas do ERP no banco):** cria `mapa_categorias_erp` (`nome_erp`, `nome_normalizado` único, `id_categoria`/`id_subcategoria` com FK `ON DELETE SET NULL`), `mapa_fabricantes` (`nome_erp`, `nome_normalizado` único, `id_marca` com FK `ON DELETE SET NULL`) e `abreviacoes` (`palavra` única, `expansao`, `tipo` `expandir`|`ambigua`|`minuscula`). Na mesma migration: **carga inicial** das abreviações a partir de `config/abreviacoes.json` e das linhas de `seeds/mapa_categorias.csv` cujas categoria e subcategoria **já existem** no banco (ela não cria categorias). O `npm run preparar` faz em seguida a carga completa (`mapas:carregar`): cria as categorias do site que faltarem e completa o mapa e o dicionário, sem mudar o que a equipe já mapeou. Depois disso, **os arquivos não são mais lidos**: a equipe edita os mapas pela tela (`/mapas`).
 
 **Migration 032 (importação completa):** cria `importacoes_lote` (status `previa` | `processando` | `concluida` | `falha` | `cancelada` | `desfeita`, nomes dos arquivos, opções, resumo, pendências, erros, avisos, progresso e a análise linha a linha em JSON, datas de criação, confirmação, conclusão e desfazer) e `importacoes_itens` (produto criado ou alterado por um lote, com o estado anterior do catálogo em `antes` e as fotos aplicadas). Só tabelas novas.
+
+**Migration 035 (permissão de excluir):** `usuarios.pode_excluir` (BOOLEAN, padrão FALSE, com a restrição `ck_usuarios_pode_excluir_equipe`: só equipe). Quem já tem `pode_gerenciar_equipe` recebe TRUE (a migration informa quantos); `npm run criar-admin` e o `seed:dev` criam o administrador já com a permissão. As exclusões passam pelo middleware `middlewares/confirmacaoExclusao.js` (permissão + senha de login, com o limitador `limitadorSenhaConfirmacao` de `middlewares/seguranca.js`, mesmo limite do login).
 
 **Migration 034 (nome editado à mão):** `produtos.nome_manual` (BOOLEAN, padrão FALSE). A importação e o "aplicar aos produtos" das abreviações só trocam o nome de quem tem `nome_manual = FALSE`; a edição do nome na tela, o cadastro manual, a coluna `nome` da planilha e o nome definido na prévia ligam o campo. Nos produtos que já existem, a migration marca TRUE quem não tem `nome_erp`, quem tem edição de nome na auditoria (`produto.editar` com `alteracoes.nome`) ou quem tem nome diferente do que o gerador antigo daria do `nome_erp` (o resto foi gerado e pode ser corrigido pelo dicionário novo). Ao rodar, ela informa quantos marcou e por quê: "nome_manual: N de T produto(s) marcados como nome editado à mão (X sem nome do ERP, Y com edição do nome na auditoria, Z com nome diferente do gerado)".
 

@@ -6,6 +6,7 @@ const configuracoes = require('../servicos/configuracoes');
 const { contarAbandonados } = require('../servicos/carrinhosAbandonados');
 const { contarPendentes: contarPedidosDeSenha } = require('../servicos/pedidosRedefinicaoSenha');
 const { sqlPedidoParado, lerHorasPedidoParado } = require('../servicos/pedidos');
+const { EMAILS_EQUIPE_EXEMPLO, CONTATOS, contatoDeExemplo } = require('../lib/dadosExemplo');
 
 const DIA_MS = 24 * 60 * 60 * 1000;
 const DIAS_NOVOS_CADASTROS = 7;
@@ -40,13 +41,30 @@ async function contarPedidosParados(horas) {
 
 const plural = (n, singular, pluralTexto) => (n === 1 ? singular : pluralTexto);
 
+// Contas ATIVAS da equipe com o e-mail de exemplo do seed (admin@, funcionario@, gerente@mantiqueira.com).
+function contarContasExemplo() {
+    return Usuario.count({
+        where: {
+            tipo: 'equipe',
+            ativo: true,
+            [Op.and]: [sequelize.where(sequelize.fn('LOWER', sequelize.col('email')), { [Op.in]: EMAILS_EQUIPE_EXEMPLO })]
+        }
+    });
+}
+
+// Contatos salvos em Configurações que ainda são de exemplo (nomes dos campos, na ordem da tela).
+async function contatosDeExemplo() {
+    const valores = new Map((await configuracoes.listar()).map((item) => [item.chave, item.valor]));
+    return CONTATOS.filter(({ chave }) => contatoDeExemplo(valores.get(chave))).map(({ nome }) => nome);
+}
+
 /**
  * Central de avisos do gestor (substitui o e-mail): o que precisa de atenção agora. Reaproveita as mesmas regras
  * dos contadores. Só entram avisos com quantidade > 0. "rota" é o caminho da tela no front.
  */
 async function montarAvisos() {
     const horas = await lerHorasPedidoParado();
-    const [estoqueBaixo, pedidosParados, clientesNovos, redefinicoes, semFoto, semCategoria, mapas, previas] = await Promise.all([
+    const [estoqueBaixo, pedidosParados, clientesNovos, redefinicoes, semFoto, semCategoria, mapas, previas, contasExemplo, contatosExemplo] = await Promise.all([
         Produto.count({ where: ESTOQUE_BAIXO }),
         contarPedidosParados(horas),
         contarClientesNovos(),
@@ -54,7 +72,9 @@ async function montarAvisos() {
         Produto.count({ where: { ativo: true, [Op.or]: [{ imagem_url: null }, { imagem_url: '' }] } }),
         Produto.count({ where: { ativo: true, id_categoria: null } }),
         contarMapasPendentes(),
-        ImportacaoLote.count({ where: { status: 'previa' } })
+        ImportacaoLote.count({ where: { status: 'previa' } }),
+        contarContasExemplo(),
+        contatosDeExemplo()
     ]);
     const mapasPendentes = mapas.categorias + mapas.fabricantes;
     const avisos = [
@@ -113,6 +133,20 @@ async function montarAvisos() {
             titulo: 'Importação aguardando confirmação',
             detalhe: `${previas} ${plural(previas, 'prévia de importação aguarda', 'prévias de importação aguardam')} revisão e confirmação (expiram em 24 horas).`,
             rota: '/gestor/importacao'
+        },
+        {
+            tipo: 'contas_exemplo',
+            quantidade: contasExemplo,
+            titulo: 'Contas de exemplo',
+            detalhe: 'Contas de exemplo ainda ativas. Troque a senha ou desative.',
+            rota: '/gestor/equipe'
+        },
+        {
+            tipo: 'contatos_exemplo',
+            quantidade: contatosExemplo.length,
+            titulo: 'Contatos de exemplo',
+            detalhe: `Contato de exemplo em Configurações (${contatosExemplo.join(', ')}). Troque pelo contato real.`,
+            rota: '/gestor/configuracoes'
         }
     ].filter((aviso) => aviso.quantidade > 0);
     return { total: avisos.length, avisos, pedidosParados };

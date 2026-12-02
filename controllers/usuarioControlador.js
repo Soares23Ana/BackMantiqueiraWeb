@@ -109,7 +109,7 @@ async function autenticar(req, res) {
     const usuario = criterio
         ? await Usuario.findOne({
             where: criterio,
-            attributes: ['id_usuario', 'nome', 'email', 'senha', 'tipo', 'pode_gerenciar_equipe', 'ativo']
+            attributes: ['id_usuario', 'nome', 'email', 'senha', 'tipo', 'pode_gerenciar_equipe', 'pode_excluir', 'ativo']
         })
         : null;
 
@@ -127,14 +127,16 @@ async function autenticar(req, res) {
             nome: usuario.nome,
             email: usuario.email,
             tipo: usuario.tipo,
-            pode_gerenciar_equipe: usuario.pode_gerenciar_equipe
+            pode_gerenciar_equipe: usuario.pode_gerenciar_equipe,
+            // pode_excluir diz ao front se mostra os botões de excluir (que pedem a senha).
+            pode_excluir: usuario.pode_excluir
         }
     });
 }
 
 function obterSessao(req, res) {
-    const { id, nome, email, tipo, pode_gerenciar_equipe: podeGerenciarEquipe } = req.usuario;
-    return res.status(200).json({ id, nome, email, tipo, pode_gerenciar_equipe: podeGerenciarEquipe });
+    const { id, nome, email, tipo, pode_gerenciar_equipe: podeGerenciarEquipe, pode_excluir: podeExcluir } = req.usuario;
+    return res.status(200).json({ id, nome, email, tipo, pode_gerenciar_equipe: podeGerenciarEquipe, pode_excluir: podeExcluir });
 }
 
 module.exports = { cadastrar, autenticar, obterSessao, CUSTO_BCRYPT };

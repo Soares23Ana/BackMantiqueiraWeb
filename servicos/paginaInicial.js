@@ -31,11 +31,21 @@ const DEFINICOES = {
     'home.beneficios': {
         itens: { maximo: MAXIMO_BENEFICIOS, textos: [['titulo', 40, true, false], ['texto', 120, false, true]] }
     },
-    // Vitrine de marcas: validada por validarMarcas (marca existente, cor da lista, imagem própria ou da marca).
+    // Vitrine de marcas: validada por validarMarcas (marca existente, cor da lista ou #RRGGBB, imagem própria ou da marca).
     'home.marcas': { marcas: true }
 };
 const MAXIMO_MARCAS = 12;
 const CORES_MARCA = ['azul-escuro', 'azul', 'vermelho', 'verde', 'roxo', 'grafite'];
+// Além dos nomes, a cor do painel de marca aceita um código hexadecimal #RRGGBB (guardado em minúsculas).
+const COR_HEX = /^#[0-9a-fA-F]{6}$/;
+const MENSAGEM_COR = 'cor deve ser um dos nomes da lista ou um código #RRGGBB';
+
+// Devolve a cor normalizada (nome da lista como veio; #RRGGBB em minúsculas) ou null se não vale.
+function lerCorMarca(valor) {
+    if (CORES_MARCA.includes(valor)) return valor;
+    if (typeof valor === 'string' && COR_HEX.test(valor)) return valor.toLowerCase();
+    return null;
+}
 const TEXTO_MARCA = ['texto', 140, false, true];
 const CHAVES_HOME = Object.keys(DEFINICOES);
 
@@ -122,7 +132,7 @@ async function problemaDoUpload(url) {
 
 /**
  * home.marcas: itens (1 a 12, na ordem enviada) de { marca_slug, texto?, cor, imagem?, ativo? }.
- * marca_slug de uma marca ativa (as de GET /marcas), sem repetir; cor da lista; imagem do próprio upload ou a foto
+ * marca_slug de uma marca ativa (as de GET /marcas), sem repetir; cor da lista ou #RRGGBB; imagem do próprio upload ou a foto
  * de um produto da própria marca. Devolve os itens normalizados (com id_marca, para resolver a marca na leitura).
  */
 async function validarMarcas(itens, prefixo, erros) {
@@ -153,9 +163,8 @@ async function validarMarcas(itens, prefixo, erros) {
         }
         vistos.add(slug);
         const texto = lerTexto(item.texto, `${caminho}texto`, TEXTO_MARCA, erros);
-        if (!CORES_MARCA.includes(item.cor)) {
-            erro(erros, `${caminho}cor`, `cor deve ser: ${CORES_MARCA.join(', ')}.`);
-        }
+        const cor = lerCorMarca(item.cor);
+        if (cor === null) erro(erros, `${caminho}cor`, MENSAGEM_COR);
         if (item.ativo !== undefined && typeof item.ativo !== 'boolean') {
             erro(erros, `${caminho}ativo`, 'O campo ativo deve ser true ou false.');
         }
@@ -169,7 +178,7 @@ async function validarMarcas(itens, prefixo, erros) {
                 if (problema) erro(erros, `${caminho}imagem`, `${problema} Também vale a foto de um produto da própria marca.`);
             }
         }
-        resultado.push({ marca_slug: slug, id_marca: marca ? marca.id_marca : null, texto, cor: item.cor, imagem, ativo: item.ativo ?? true });
+        resultado.push({ marca_slug: slug, id_marca: marca ? marca.id_marca : null, texto, cor: cor ?? item.cor, imagem, ativo: item.ativo ?? true });
     }
     return resultado;
 }
@@ -240,6 +249,8 @@ async function validarConteudoHome(chave, conteudo) {
         }
     }
     if (definicao.marcas) resultado.itens = await validarMarcas(conteudo.itens, prefixo, erros);
+    // Cor inválida no painel de marca: 400 com a mensagem da cor (os demais erros seguem em 422).
+    if (erros.some((item) => item.mensagem === MENSAGEM_COR)) throw new ErroApi(400, 'VALIDACAO', MENSAGEM_COR, erros);
     if (erros.length > 0) throw new ErroApi(422, 'VALIDACAO', erros[0].mensagem, erros);
     return resultado;
 }

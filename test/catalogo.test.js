@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const request = require('supertest');
-const { prepararApp, criarUsuario, config } = require('./ajuda');
+const { prepararApp, criarUsuario, config, confirmar } = require('./ajuda');
 
 const CSV = fs.readFileSync(path.join(__dirname, 'fixtures', 'catalogo_legado.csv'), 'utf8');
 
@@ -287,7 +287,8 @@ describe('gestão de produtos', () => {
 
         await request(app).put(`/api/v1/produtos/${idCriado}`).set('Authorization', gerente.auth)
             .send({ nome: 'Sem SKU' }).expect(422);
-        const completo = await request(app).put(`/api/v1/produtos/${idCriado}`).set('Authorization', gerente.auth)
+        // O PUT sem imagem_url zera a foto: num produto com foto, isso é uma exclusão e pede a senha (pode_excluir).
+        const completo = await request(app).put(`/api/v1/produtos/${idCriado}`).set('Authorization', gerente.auth).set(...confirmar())
             .send({ sku: 'NOVO-100', nome: 'Fralda Teste' }).expect(200);
         assert.equal(completo.body.produto.multiplo_venda, 1);
         assert.deepEqual(completo.body.produto.destaques, []);
@@ -372,10 +373,10 @@ describe('categorias e marcas (gestão)', () => {
             .send({ nome: 'X' }).expect(403);
 
         const granado = (await request(app).get('/api/v1/marcas')).body.marcas.find((m) => m.slug === 'granado');
-        const emUso = await request(app).delete(`/api/v1/marcas/${granado.id_marca}`).set('Authorization', gerente.auth).expect(409);
+        const emUso = await request(app).delete(`/api/v1/marcas/${granado.id_marca}`).set('Authorization', gerente.auth).set(...confirmar()).expect(409);
         assert.equal(emUso.body.codigo, 'EM_USO');
 
-        await request(app).delete(`/api/v1/categorias/${id}`).set('Authorization', gerente.auth).expect(200);
+        await request(app).delete(`/api/v1/categorias/${id}`).set('Authorization', gerente.auth).set(...confirmar()).expect(200);
     });
 
     test('categoria desativada some da lista pública', async () => {

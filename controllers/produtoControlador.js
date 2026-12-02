@@ -1,7 +1,7 @@
 const { Op, UniqueConstraintError, ForeignKeyConstraintError } = require('sequelize');
 const sequelize = require('../db/conn');
-const { Produto, Categoria, Marca, MovimentacaoEstoque, Usuario } = require('../models');
-const { removerArquivo } = require('../lib/uploads');
+const { Produto, Categoria, Marca, MovimentacaoEstoque, Usuario, ItemPedido } = require('../models');
+const { removerArquivo, removerUploadPorUrl } = require('../lib/uploads');
 const { aplicarImagensEmLote } = require('../servicos/imagensEmLote');
 const { aplicarImagemProduto } = require('../servicos/imagemProduto');
 const { baixarImagem, urlParaAuditoria } = require('../servicos/baixarImagem');
@@ -620,6 +620,8 @@ function atualizar({ parcial }) {
         }
         const produto = await buscarProduto(idProduto);
         const depois = instantaneo(produto, CAMPOS_AUDITORIA);
+        // Foto tirada (já confirmada com a senha na rota): apaga o arquivo do servidor, como DELETE /produtos/:id/imagem.
+        if (antes.imagem_url && !depois.imagem_url) await removerUploadPorUrl(antes.imagem_url);
         const soAtivo = antes.ativo !== depois.ativo && Object.keys(depois).every((campo) => campo === 'ativo' || JSON.stringify(antes[campo]) === JSON.stringify(depois[campo]));
         await registrarAuditoria({
             usuario: req.usuario,
@@ -733,6 +735,61 @@ async function desativar(req, res) {
     return res.status(200).json({ mensagem: 'Produto desativado.', produto: apresentarProduto(produto, req.usuario, await lerLimiteFaixa()) });
 }
 
+// DELETE /produtos/:id/imagem (pode_excluir + senha): tira a foto (o produto fica com a imagem padrão) e apaga o upload.
+async function excluirImagem(req, res) {
+    const produto = await buscarProduto(req.params.id);
+    if (!produto) {
+        throw new ErroApi(404, 'PRODUTO_NAO_ENCONTRADO', 'Produto não encontrado.');
+    }
+    if (!produto.imagem_url) {
+        throw new ErroApi(404, 'NAO_ENCONTRADO', 'Este produto não tem foto.');
+    }
+    const anterior = produto.imagem_url;
+    await produto.update({ imagem_url: null });
+    await registrarAuditoria({
+        usuario: req.usuario,
+        acao: 'produto.excluir_foto',
+        entidade: 'produto',
+        idEntidade: produto.id_produto,
+        antes: { imagem_url: anterior },
+        depois: { imagem_url: null }
+    });
+    await removerUploadPorUrl(anterior);
+    return res.status(200).json({ mensagem: 'Foto excluída.', produto: apresentarProduto(produto, req.usuario, await lerLimiteFaixa()) });
+}
+
+// DELETE /produtos/:id/definitivo (pode_excluir + senha): apaga o produto de vez, só se ele nunca entrou num pedido
+// (senão 409: desative). Leva junto as movimentações de estoque, favoritos e a presença em campanhas; apaga a foto.
+async function excluirDefinitivo(req, res) {
+    let apagado;
+    let idProduto;
+    await sequelize.transaction(async (transacao) => {
+        const produto = await buscarProduto(req.params.id, { transaction: transacao, lock: transacao.LOCK.UPDATE });
+        if (!produto) {
+            throw new ErroApi(404, 'PRODUTO_NAO_ENCONTRADO', 'Produto não encontrado.');
+        }
+        const pedidos = await ItemPedido.count({ where: { id_produto: produto.id_produto }, transaction: transacao });
+        if (pedidos > 0) {
+            throw new ErroApi(409, 'PRODUTO_TEM_PEDIDOS',
+                'Este produto tem pedidos. Use desativar.',
+                [{ campo: 'id_produto', mensagem: `O produto aparece em ${pedidos} item(ns) de pedido.` }]);
+        }
+        apagado = { ...instantaneo(produto, CAMPOS_AUDITORIA), quantidade_estoque: produto.quantidade_estoque };
+        await MovimentacaoEstoque.destroy({ where: { id_produto: produto.id_produto }, transaction: transacao });
+        await produto.destroy({ transaction: transacao });
+        idProduto = produto.id_produto;
+    });
+    await registrarAuditoria({
+        usuario: req.usuario,
+        acao: 'produto.excluir_definitivo',
+        entidade: 'produto',
+        idEntidade: idProduto,
+        antes: apagado
+    });
+    await removerUploadPorUrl(apagado.imagem_url);
+    return res.status(200).json({ mensagem: 'Produto excluído definitivamente.', id_produto: idProduto });
+}
+
 // POST /produtos/:id/imagem (multipart, campo "imagem"). Substitui a imagem e apaga o upload anterior.
 async function enviarImagem(req, res) {
     if (!req.file) {
@@ -790,6 +847,8 @@ module.exports = {
     cadastrar,
     atualizarCompleto: atualizar({ parcial: false }),
     atualizarParcial: atualizar({ parcial: true }),
+    excluirImagem,
+    excluirDefinitivo,
     ajustarEstoque,
     listarMovimentacoes,
     desativar,

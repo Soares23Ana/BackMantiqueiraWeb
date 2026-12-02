@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const request = require('supertest');
-const { prepararApp, criarUsuario, config } = require('./ajuda');
+const { prepararApp, criarUsuario, config, confirmar } = require('./ajuda');
 
 let app;
 let sequelize;
@@ -30,7 +30,9 @@ after(async () => {
 
 const api = (metodo, url, usuario) => {
     const req = request(app)[metodo](`/api/v1${url}`);
-    return usuario ? req.set('Authorization', usuario.auth) : req;
+    if (!usuario) return req;
+    // Exclusões pedem a senha de login (senha_confirmacao).
+    return metodo === 'delete' ? req.set('Authorization', usuario.auth).set(...confirmar()) : req.set('Authorization', usuario.auth);
 };
 const criarCategoria = (corpo) => api('post', '/categorias', equipe).send(corpo);
 const skus = (resposta) => resposta.body.produtos.map((produto) => produto.sku).sort();
