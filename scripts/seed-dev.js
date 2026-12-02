@@ -24,7 +24,7 @@ function resolverSenhaSeed(env = process.env) {
 
 const USUARIOS = [
     // O primeiro usuário da equipe pode gerenciar a equipe (criar, editar e desativar usuários).
-    { nome: 'Administrador Mantiqueira', email: 'admin@mantiqueira.com', tipo: 'equipe', pode_gerenciar_equipe: true, cargo: 'Administrador' },
+    { nome: 'Administrador Mantiqueira', email: 'admin@mantiqueira.com', tipo: 'equipe', pode_gerenciar_equipe: true, pode_excluir: true, cargo: 'Administrador' },
     { nome: 'Gerente Geral', email: 'gerente@mantiqueira.com', tipo: 'equipe', cargo: 'Gerente' },
     { nome: 'Carlos Estoquista', email: 'funcionario@mantiqueira.com', tipo: 'equipe', cargo: 'Estoquista', telefone: '11977777777' },
     {

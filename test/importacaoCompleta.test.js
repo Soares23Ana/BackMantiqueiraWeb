@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const request = require('supertest');
 const { zipSync } = require('fflate');
-const { prepararApp, criarUsuario } = require('./ajuda');
+const { prepararApp, criarUsuario, confirmar } = require('./ajuda');
 
 // Importação completa em etapas (planilha + ZIP de fotos), mapas do ERP no banco, código de barras e avisos.
 // Fixtures: test/fixtures/portfolio_amostra.xlsx (30 linhas do portfólio real: CÓDIGO | PRODUTO | FABRICANTE |
@@ -44,7 +44,9 @@ after(async () => {
 
 const api = (metodo, url, usuario = equipe) => {
     const req = request(app)[metodo](`/api/v1${url}`);
-    return usuario ? req.set('Authorization', usuario.auth) : req;
+    if (!usuario) return req;
+    // Exclusões pedem a senha de login (senha_confirmacao).
+    return metodo === 'delete' ? req.set('Authorization', usuario.auth).set(...confirmar()) : req.set('Authorization', usuario.auth);
 };
 function enviarPrevia({ planilha = PORTFOLIO, nome = 'portfolio.xlsx', fotos, campos = {} } = {}) {
     const req = api('post', '/importacoes/previa').attach('planilha', planilha, { filename: nome });

@@ -1,7 +1,7 @@
 const { test, before, after, describe } = require('node:test');
 const assert = require('node:assert/strict');
 const request = require('supertest');
-const { prepararApp, criarUsuario } = require('./ajuda');
+const { prepararApp, criarUsuario, confirmar } = require('./ajuda');
 
 let app;
 let sequelize;
@@ -104,8 +104,8 @@ describe('campanhas', () => {
     });
 
     test('exclui', async () => {
-        await request(app).delete(`/api/v1/campanhas/${ids.encerrada}`).set('Authorization', equipe.auth).expect(200);
-        await request(app).delete(`/api/v1/campanhas/${ids.encerrada}`).set('Authorization', equipe.auth).expect(404);
+        await request(app).delete(`/api/v1/campanhas/${ids.encerrada}`).set('Authorization', equipe.auth).set(...confirmar()).expect(200);
+        await request(app).delete(`/api/v1/campanhas/${ids.encerrada}`).set('Authorization', equipe.auth).set(...confirmar()).expect(404);
         const [[{ total }]] = await sequelize.query('SELECT COUNT(*) AS total FROM campanhas_produtos WHERE id_campanha = ?',
             { replacements: [ids.encerrada] });
         assert.equal(total, 0);

@@ -7,7 +7,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const request = require('supertest');
-const { prepararApp, criarUsuario } = require('./ajuda');
+const { prepararApp, criarUsuario, confirmar } = require('./ajuda');
 
 const PLANILHA = fs.readFileSync(path.join(__dirname, 'fixtures', 'portfolio_marcas.xlsx'));
 const SEED = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'seeds', 'marcas_por_nome.json'), 'utf8'));
@@ -23,7 +23,9 @@ let idRisqueAntiga;
 
 const api = (metodo, url, usuario = equipe) => {
     const req = request(app)[metodo](`/api/v1${url}`);
-    return usuario ? req.set('Authorization', usuario.auth) : req;
+    if (!usuario) return req;
+    // Exclusões pedem a senha de login (senha_confirmacao).
+    return metodo === 'delete' ? req.set('Authorization', usuario.auth).set(...confirmar()) : req.set('Authorization', usuario.auth);
 };
 const marcaPorSlug = async (slug) => m.Marca.findOne({ where: { slug } });
 

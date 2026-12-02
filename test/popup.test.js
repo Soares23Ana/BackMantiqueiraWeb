@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const request = require('supertest');
-const { prepararApp, criarUsuario, config } = require('./ajuda');
+const { prepararApp, criarUsuario, config, confirmar } = require('./ajuda');
 
 const PNG = Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
@@ -104,7 +104,7 @@ describe('pop-up pelo painel (GET /cms/popup)', () => {
         assert.equal(daEquipe.body.bloco.imagem_url, url);
         await request(app).post('/api/v1/cms/blocos/outro/imagem').set('Authorization', equipe.auth)
             .attach('imagem', PNG, { filename: 'p.png', contentType: 'image/png' }).expect(404);
-        await request(app).delete('/api/v1/cms/blocos/popup').set('Authorization', equipe.auth).expect(200);
+        await request(app).delete('/api/v1/cms/blocos/popup').set('Authorization', equipe.auth).set(...confirmar()).expect(200);
         assert.ok(!fs.existsSync(path.join(config.uploads.dir, url.replace('/arquivos/uploads/', ''))));
         assert.equal(await publico(), null);
     });

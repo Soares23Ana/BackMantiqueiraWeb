@@ -50,6 +50,12 @@ const Usuario = sequelize.define('Usuario', {
         allowNull: false,
         defaultValue: false
     },
+    // Só para a equipe: pode excluir (sempre confirmando com a senha). Concedida por quem gerencia a equipe.
+    pode_excluir: {
+        type: DataTypes.BOOLEAN,
+        allowNull: false,
+        defaultValue: false
+    },
     ativo: {
         type: DataTypes.BOOLEAN,
         allowNull: false,

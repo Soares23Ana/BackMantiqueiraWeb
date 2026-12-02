@@ -4,6 +4,7 @@ const { criarControladorTaxonomia } = require('../controllers/taxonomiaControlad
 const autenticarToken = require('../middlewares/authMiddleware');
 const { autenticacaoOpcional } = require('../middlewares/authMiddleware');
 const { exigirEquipe } = require('../middlewares/roleMiddleware');
+const { confirmarExclusao } = require('../middlewares/confirmacaoExclusao');
 
 function criarRotas(controlador) {
     const router = express.Router();
@@ -12,7 +13,8 @@ function criarRotas(controlador) {
     router.post('/', ...gestao, controlador.criar);
     router.put('/:id', ...gestao, controlador.atualizar);
     router.patch('/:id', ...gestao, controlador.atualizar);
-    router.delete('/:id', ...gestao, controlador.excluir);
+    // Exclusão (categoria, subcategoria ou marca): permissão pode_excluir + senha de login (senha_confirmacao).
+    router.delete('/:id', ...gestao, ...confirmarExclusao, controlador.excluir);
     return router;
 }
 

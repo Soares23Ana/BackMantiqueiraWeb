@@ -4,6 +4,7 @@ const { Produto } = require('../models');
 const { ErroApi } = require('../lib/erros');
 const { ehEquipe } = require('../lib/perfis');
 const { gerarSlug } = require('../lib/texto');
+const { registrarAuditoria } = require('../servicos/auditoria');
 
 /**
  * Categorias e marcas têm o mesmo comportamento: nome, slug (gerado do nome), ativo e, nas categorias, ordem.
@@ -175,7 +176,11 @@ function criarControladorTaxonomia(Modelo, { rotulo, artigo, chave: chaveRespost
                 `Est${artigo === 'a' ? 'a' : 'e'} ${rotulo.toLowerCase()} tem ${emUso} produto(s). Desative com PATCH { "ativo": false }.`,
                 { produtos: emUso });
         }
+        const antes = registro.toJSON();
         await registro.destroy();
+        // Auditoria: categoria.excluir, subcategoria.excluir (categoria com pai) ou marca.excluir.
+        const entidade = comHierarquia && antes.id_pai ? 'subcategoria' : chaveResposta;
+        await registrarAuditoria({ usuario: req.usuario, acao: `${entidade}.excluir`, entidade, idEntidade: registro[chave], antes });
         return res.status(200).json({ mensagem: `${rotulo} excluíd${artigo}.` });
     }
 

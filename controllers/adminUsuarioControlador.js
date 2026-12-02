@@ -10,10 +10,10 @@ const { agoraParaTrocaDeSenha } = require('../models/Usuario');
 const { cnpjParaResposta } = require('../lib/apresentacao');
 const { registrarAuditoria, instantaneo } = require('../servicos/auditoria');
 
-const CAMPOS_AUDITORIA = ['nome', 'email', 'cargo', 'telefone', 'pode_gerenciar_equipe', 'ativo'];
+const CAMPOS_AUDITORIA = ['nome', 'email', 'cargo', 'telefone', 'pode_gerenciar_equipe', 'pode_excluir', 'ativo'];
 
 const ATRIBUTOS = [
-    'id_usuario', 'nome', 'email', 'tipo', 'pode_gerenciar_equipe', 'cargo', 'telefone',
+    'id_usuario', 'nome', 'email', 'tipo', 'pode_gerenciar_equipe', 'pode_excluir', 'cargo', 'telefone',
     'razao_social', 'cnpj', 'ativo', 'criado_em'
 ];
 
@@ -82,7 +82,7 @@ async function listar(req, res) {
 }
 
 /**
- * PATCH /admin/usuarios/:id: edita dados, senha, cargo, pode_gerenciar_equipe ou ativo.
+ * PATCH /admin/usuarios/:id: edita dados, senha, cargo, pode_gerenciar_equipe, pode_excluir ou ativo.
  * Para clientes, só "ativo" pode ser alterado aqui (o restante é feito em /clientes/:id).
  * Ninguém desativa a si mesmo, e a marca pode_gerenciar_equipe não pode sair do último usuário
  * ativo que a tem (a equipe ficaria sem ninguém para gerenciar usuários).
@@ -126,6 +126,20 @@ async function atualizar(req, res) {
             if (outros === 0) {
                 throw new ErroApi(409, 'OPERACAO_NAO_PERMITIDA',
                     'Este é o último usuário ativo que pode gerenciar a equipe. Dê essa permissão a outra pessoa antes.');
+            }
+        }
+
+        // A permissão de excluir não sai do último usuário ativo que a tem (inclusive de si mesmo): a equipe ficaria
+        // sem ninguém que exclua. Mesmo bloqueio da marca acima, contra duas retiradas simultâneas.
+        if (usuario.pode_excluir && usuario.ativo && dados.pode_excluir === false) {
+            const outros = await Usuario.count({
+                where: { tipo: 'equipe', ativo: true, pode_excluir: true, id_usuario: { [Op.ne]: usuario.id_usuario } },
+                transaction: transacao,
+                lock: transacao.LOCK.UPDATE
+            });
+            if (outros === 0) {
+                throw new ErroApi(409, 'OPERACAO_NAO_PERMITIDA',
+                    'Este é o último usuário ativo que pode excluir. Dê essa permissão a outra pessoa antes.');
             }
         }
 

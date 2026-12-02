@@ -50,16 +50,23 @@ async function prepararApp() {
 
 let sequencial = 0;
 
+// Senha de login dos usuários criados por criarUsuario: as exclusões pedem a senha (senha_confirmacao).
+const SENHA_TESTE = 'Senha-De-Teste-123';
+let hashSenhaTeste;
+
 // Cria um usuário direto no banco e devolve { usuario, token } com o mesmo formato do login.
 async function criarUsuario(tipo, dados = {}) {
     const jwt = require('jsonwebtoken');
     const { Usuario } = require('../models');
     sequencial += 1;
+    hashSenhaTeste = hashSenhaTeste || await require('bcrypt').hash(SENHA_TESTE, 4);
     const usuario = await Usuario.create({
         nome: `${tipo} ${sequencial}`,
         email: `${tipo}${sequencial}@teste.com`,
-        senha: 'hash-irrelevante',
+        senha: hashSenhaTeste,
         tipo,
+        // Equipe com permissão de excluir por padrão (os testes de permissão criam com pode_excluir: false).
+        ...(tipo === 'equipe' ? { pode_excluir: true } : {}),
         ...dados
     });
     const token = jwt.sign(
@@ -79,4 +86,7 @@ function semRequestId(corpo) {
     return resto;
 }
 
-module.exports = { config, recriarBancoDeTeste, prepararApp, criarUsuario, semRequestId };
+// Cabeçalho da confirmação de exclusão com a senha dos usuários de teste: req.set(...confirmar()).
+const confirmar = (senha = SENHA_TESTE) => ['X-Senha-Confirmacao', senha];
+
+module.exports = { config, recriarBancoDeTeste, prepararApp, criarUsuario, semRequestId, SENHA_TESTE, confirmar };

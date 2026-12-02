@@ -157,6 +157,8 @@ describe('nome de exibição (lib/nomeProduto)', () => {
         assert.equal(nome('FR.HUGGIES SUP.CARE ROUP. JUMBO G C/18'), 'Fralda Huggies Supreme Care Roupinha Jumbo G 18 unidades');
         // Chave com espaço e a maior chave vence ("ED. LIMITADA" e não "ED.").
         assert.equal(nome('GEL D.BITUFO 90G'), 'Gel Dental Bitufo 90G');
+        // Combinação cadastrada: "P.100DIAS" expande; "P." sozinho continua ambíguo.
+        assert.deepEqual(gerarNomeExibicao('CR.ASSADURAS HUGGIES 80G P.100DIAS'), { nome: 'Creme Assaduras Huggies 80G Primeiros 100 Dias', pendentes: [] });
         assert.equal(nome('ESM. ED. LIMITADA RISQUE 8ML'), 'Esmalte Edição Limitada Risque 8ML');
         assert.equal(nome('ED.POWERDENT KIDS'), 'Escova Dental Powerdent Kids');
         // "/" entre palavras inteiras e números com "." ou "/" ficam como vieram; hífen entre letras também.

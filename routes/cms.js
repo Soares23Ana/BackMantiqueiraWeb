@@ -4,6 +4,7 @@ const cmsControlador = require('../controllers/cmsControlador');
 const autenticarToken = require('../middlewares/authMiddleware');
 const { autenticacaoOpcional } = require('../middlewares/authMiddleware');
 const { exigirEquipe } = require('../middlewares/roleMiddleware');
+const { confirmarExclusao } = require('../middlewares/confirmacaoExclusao');
 const { receberImagem, verificarConteudoImagem, receberImagemCms } = require('../middlewares/uploadImagem');
 
 const equipe = [autenticarToken, exigirEquipe];
@@ -25,9 +26,10 @@ router.get('/blocos/:chave', autenticacaoOpcional, cmsControlador.obterBloco);
 router.put('/blocos/:chave', ...equipe, cmsControlador.salvarBloco);
 router.post('/blocos/:chave/imagem', ...equipe, ...comImagem, cmsControlador.enviarImagemBloco);
 router.patch('/blocos/:chave', ...equipe, cmsControlador.alterarAtivoBloco);
-router.delete('/blocos/:chave', ...equipe, cmsControlador.excluirBloco);
+router.delete('/blocos/:chave', ...equipe, ...confirmarExclusao, cmsControlador.excluirBloco);
 
 router.patch('/:id', ...equipe, ...comImagem, cmsControlador.atualizarBanner);
-router.delete('/:id', ...equipe, cmsControlador.excluirBanner);
+// Exclusões: permissão pode_excluir + senha de login (senha_confirmacao).
+router.delete('/:id', ...equipe, ...confirmarExclusao, cmsControlador.excluirBanner);
 
 module.exports = router;

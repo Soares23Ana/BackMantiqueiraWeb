@@ -53,7 +53,22 @@ O token vale **8 horas** (configurável no servidor por `JWT_EXPIRES_IN`). A cad
 
 Todos os usuários da equipe têm as mesmas permissões na área do gestor (produtos, estoque, categorias e marcas, pedidos, clientes, painel e CMS); a única exceção é a gestão de usuários, que exige `pode_gerenciar_equipe` (devolvido no login e em `/auth/me` para o front decidir se mostra o menu). Desativar alguém ou mudar o perfil vale na próxima requisição, sem esperar o token expirar.
 
-Na coluna **Perfil** das tabelas: **público** (sem token), **logado** (qualquer perfil), **cliente**, **equipe**, **gestor da equipe** (equipe com `pode_gerenciar_equipe`).
+Na coluna **Perfil** das tabelas: **público** (sem token), **logado** (qualquer perfil), **cliente**, **equipe**, **gestor da equipe** (equipe com `pode_gerenciar_equipe`), **exclusão** (equipe com `pode_excluir` + senha; ver abaixo).
+
+### Exclusões: permissão `pode_excluir` e senha de confirmação
+Excluir **banners, campanhas, blocos do CMS (inclusive página inicial e pop-up), entradas dos mapas do ERP (categorias, fabricantes, regras de marca, abreviações), notas de cliente, categorias, subcategorias e marcas, a foto de um produto (pelo `DELETE /produtos/:id/imagem` ou tirando-a no `PUT`/`PATCH`) e um produto de vez** exige:
+1. a permissão **`pode_excluir`** do usuário (equipe). Vem `true` para quem já gerencia a equipe (migration 035) e é concedida ou retirada só por quem gerencia a equipe, em `PATCH /admin/usuarios/:id` ([seção 8](#8-gestão-da-equipe)). Vem no login e em `/auth/me`, para o front mostrar ou esconder os botões de excluir;
+2. a **senha de login** de quem está excluindo, conferida no back, em `senha_confirmacao` no corpo JSON **ou** no cabeçalho `X-Senha-Confirmacao` (o cabeçalho `senha_confirmacao` também é aceito, mas o Nginx descarta cabeçalhos com "_" por padrão: prefira `X-Senha-Confirmacao` ou o corpo). A senha nunca vai para a auditoria.
+
+| Situação | Resposta |
+|---|---|
+| Sem token / cliente | `401 NAO_AUTENTICADO` / `403 ACESSO_NEGADO` (como antes) |
+| Equipe sem `pode_excluir` | `403 SEM_PERMISSAO_EXCLUIR` "Você não tem permissão para excluir. Peça a quem gerencia a equipe para liberar na tela Equipe." (a senha nem é conferida) |
+| Sem a senha | `401 SENHA_CONFIRMACAO_INVALIDA` "Para excluir, confirme com a sua senha de login." (`detalhes[0].campo`: `senha_confirmacao`) |
+| Senha errada | `401 SENHA_CONFIRMACAO_INVALIDA` "Senha incorreta. A exclusão não foi feita." |
+| Senhas erradas demais | `429 MUITAS_TENTATIVAS` "Muitas tentativas com a senha errada. Tente novamente em alguns minutos." Mesmo limite do login (`LOGIN_LIMITE`, 10 em 15 min), por usuário; a senha certa não conta e zera o contador |
+
+`401 SENHA_CONFIRMACAO_INVALIDA` **não** é sessão expirada: o front mostra o erro no campo de senha e não desloga. Depois da senha certa, a rota responde como sempre (`404` se já não existe etc.).
 
 ### Formato de erro
 Todo erro segue o mesmo formato (`detalhes` é opcional). `request_id` é o `X-Request-Id` da requisição (o mesmo cabeçalho da resposta): informe-o ao suporte para achar o log.
@@ -77,8 +92,8 @@ Erros de validação de formulário (`422 VALIDACAO`) trazem **todos** os campos
 | Status | Códigos mais comuns |
 |---|---|
 | 400 | `REQUISICAO_INVALIDA`, `JSON_INVALIDO`, `FILTRO_INVALIDO`, `PAGINACAO_INVALIDA` |
-| 401 | `NAO_AUTENTICADO` (token ausente, expirado ou usuário inativo), `CREDENCIAIS_INVALIDAS` (login) |
-| 403 | `ACESSO_NEGADO` (mensagem sempre "Acesso negado.") |
+| 401 | `NAO_AUTENTICADO` (token ausente, expirado ou usuário inativo), `CREDENCIAIS_INVALIDAS` (login), `SENHA_CONFIRMACAO_INVALIDA` (exclusão sem a senha ou com a senha errada; não desloga) |
+| 403 | `ACESSO_NEGADO` (mensagem sempre "Acesso negado."), `SEM_PERMISSAO_EXCLUIR` (exclusão sem `pode_excluir`) |
 | 404 | `NAO_ENCONTRADO`, `ROTA_NAO_ENCONTRADA`, `PRODUTO_NAO_ENCONTRADO`, `PEDIDO_NAO_ENCONTRADO`, `ENDERECO_NAO_ENCONTRADO`, `USUARIO_NAO_ENCONTRADO`, `CEP_NAO_ENCONTRADO`, `CNPJ_NAO_ENCONTRADO` |
 | 409 | `CONFLITO` e os específicos de cada rota (ex.: `ITENS_INDISPONIVEIS`, `TRANSICAO_INVALIDA`) |
 | 413 | `CORPO_MUITO_GRANDE` |
@@ -165,7 +180,7 @@ Para mostrar o nome da empresa antes de enviar o cadastro, use `GET /cnpj/:cnpj`
 ```json
 {
   "token": "eyJhbGciOiJIUzI1NiIs...",
-  "usuario": { "id": 2, "nome": "Maria Souza", "email": "compras@mercadinho.com", "tipo": "cliente", "pode_gerenciar_equipe": false }
+  "usuario": { "id": 2, "nome": "Maria Souza", "email": "compras@mercadinho.com", "tipo": "cliente", "pode_gerenciar_equipe": false, "pode_excluir": false }
 }
 ```
 - **Qualquer falha** (formato, usuário inexistente, perfil errado, senha errada, inativo) devolve o mesmo `401`, no mesmo tempo de resposta (não revela quais CNPJs ou e-mails existem). A mensagem é a mesma também para o e-mail da equipe (não cita e-mail):
@@ -181,7 +196,7 @@ Para mostrar o nome da empresa antes de enviar o cadastro, use `GET /cnpj/:cnpj`
 
 ### GET /auth/me
 ```json
-{ "id": 1, "nome": "Administrador", "email": "admin@mantiqueira.com", "tipo": "equipe", "pode_gerenciar_equipe": true }
+{ "id": 1, "nome": "Administrador", "email": "admin@mantiqueira.com", "tipo": "equipe", "pode_gerenciar_equipe": true, "pode_excluir": true }
 ```
 
 ### GET /minha-conta
@@ -250,7 +265,11 @@ Criadas automaticamente a cada mudança de status e cancelamento dos pedidos do 
 | POST | `/produtos` | equipe | Cadastra |
 | PUT | `/produtos/:id` | equipe | Substitui os dados |
 | PATCH | `/produtos/:id` | equipe | Altera os campos enviados |
-| DELETE | `/produtos/:id` | equipe | Desativa (não apaga) |
+| DELETE | `/produtos/:id` | equipe | Desativa (não apaga; sem senha, como antes) |
+| DELETE | `/produtos/:id/imagem` | exclusão | Exclui a foto (o produto fica com a imagem padrão) e apaga o arquivo. Sem foto: `404`. Auditoria `produto.excluir_foto` |
+| DELETE | `/produtos/:id/definitivo` | exclusão | Exclui o produto **de vez**, só se ele nunca entrou num pedido; senão `409 PRODUTO_TEM_PEDIDOS` "Este produto tem pedidos. Use desativar.". Apaga junto as movimentações de estoque, os favoritos, a presença em campanhas e a foto. `200 { mensagem, id_produto }`. Auditoria `produto.excluir_definitivo` (com o produto como era) |
+
+**Foto e PUT/PATCH:** tirar a foto de um produto que **tem** foto é uma exclusão também pelo `PUT`/`PATCH`: `imagem_url: null` ou `""`, ou `imagem_url` omitida no `PUT` (que zera o campo), pede [`pode_excluir` + senha](#exclusões-permissão-pode_excluir-e-senha-de-confirmação) (`senha_confirmacao` no corpo ou `X-Senha-Confirmacao`), com as mesmas respostas `403`/`401`/`429`. Com a senha certa, a foto sai, o arquivo do servidor é apagado e a auditoria `produto.editar` registra `imagem_url` antes e depois. **Continuam livres** (sem senha): trocar a foto por outra (`imagem_url` com outro endereço, upload, link ou lote), editar outros campos e `imagem_url: null` num produto sem foto. Corpo inválido dá o `422` de sempre antes de pedir a senha; `senha_confirmacao` enviada sem haver exclusão é ignorada.
 | POST | `/produtos/:id/imagem` | equipe | Envia imagem (multipart) |
 | POST | `/produtos/:id/imagem/link` | equipe | Baixa a imagem de um link e guarda uma cópia |
 | POST | `/produtos/imagens/lote` | equipe | Envia fotos de vários produtos num ZIP (nome do arquivo = SKU ou código de barras) |
@@ -446,7 +465,7 @@ Mais recentes primeiro (`limite` padrão 50, máximo 200). `tipo`: `ajuste`, `pe
 | GET | `/categorias`, `/marcas` | público | Ativas, com `total_produtos` ativos (equipe: `?incluir_inativos=true`). Categorias vêm em árvore (`?plano=true`: lista plana) |
 | POST | `/categorias`, `/marcas` | equipe | Cria |
 | PUT/PATCH | `/categorias/:id`, `/marcas/:id` | equipe | Edita |
-| DELETE | `/categorias/:id`, `/marcas/:id` | equipe | Exclui (só sem produtos e, nas categorias, sem subcategorias) |
+| DELETE | `/categorias/:id`, `/marcas/:id` | exclusão | Exclui (só sem produtos e, nas categorias, sem subcategorias). Pede [`pode_excluir` + senha](#exclusões-permissão-pode_excluir-e-senha-de-confirmação). Auditoria `categoria.excluir`, `subcategoria.excluir` (categoria com pai) ou `marca.excluir` |
 
 **Categoria e subcategoria (2 níveis).** A categoria tem `id_pai` (nulo nas **principais**). A profundidade máxima é 2: uma subcategoria não tem filhas. O **nome é único dentro do mesmo pai** (sem diferenciar maiúsculas nem acentos) e o **slug é único no geral**; ao criar uma subcategoria sem informar o slug, um nome repetido em outro pai ganha um slug próprio (`casa-outros`). O produto aponta para a **subcategoria quando houver, senão para a categoria**.
 
@@ -865,7 +884,7 @@ Todas exigem **gestor da equipe** (`pode_gerenciar_equipe: true`); os demais rec
 |---|---|---|
 | GET | `/admin/usuarios` | Lista usuários (`?tipo=cliente\|equipe&ativo=true\|false&busca=&pagina=`) |
 | POST | `/admin/usuarios` | Cria usuário da equipe |
-| PATCH | `/admin/usuarios/:id` | Edita, concede/remove a marca, desativa/reativa |
+| PATCH | `/admin/usuarios/:id` | Edita, concede/remove a marca e a permissão de excluir, desativa/reativa |
 | POST | `/admin/usuarios/:id/redefinicao-senha` | Gera o link de redefinição de senha de um usuário da equipe ([seção 20](#20-redefinição-de-senha-por-link-equipe-e-público)) |
 
 ### POST /admin/usuarios
@@ -883,7 +902,7 @@ Todas exigem **gestor da equipe** (`pode_gerenciar_equipe: true`); os demais rec
 `tipo` e `cnpj` não são aceitos (`422`). `409 EMAIL_JA_CADASTRADO`.
 
 ### PATCH /admin/usuarios/:id
-Campos: `nome`, `email`, `senha`, `cargo`, `telefone`, `pode_gerenciar_equipe`, `ativo`. Para clientes, só `ativo`. Regras (`409 OPERACAO_NAO_PERMITIDA`): ninguém desativa a si mesmo; a marca não sai do último usuário ativo que a tem. Com `senha`, as sessões abertas da pessoa são encerradas (tokens anteriores recebem `401`); editar os outros campos não encerra.
+Campos: `nome`, `email`, `senha`, `cargo`, `telefone`, `pode_gerenciar_equipe`, `pode_excluir`, `ativo` (`pode_excluir` também no `POST`; `true`/`false`, senão `422`; vem nas listas e respostas e a mudança vai para a auditoria `equipe.editar`). `pode_excluir: false` no último usuário ativo que tem a permissão (inclusive em si mesmo) dá `409 OPERACAO_NAO_PERMITIDA` "Este é o último usuário ativo que pode excluir. Dê essa permissão a outra pessoa antes." Para clientes, só `ativo` (cliente nunca tem `pode_excluir`). Regras (`409 OPERACAO_NAO_PERMITIDA`): ninguém desativa a si mesmo; a marca não sai do último usuário ativo que a tem. Com `senha`, as sessões abertas da pessoa são encerradas (tokens anteriores recebem `401`); editar os outros campos não encerra.
 
 ---
 
@@ -933,6 +952,10 @@ O que precisa da atenção da equipe agora, com a rota da tela que resolve cada 
 | `produto_sem_categoria` | Produtos ativos sem categoria | `/gestor/produtos?atencao=sem_categoria` |
 | `mapa_pendente` | Categorias do ERP + fabricantes sem mapa | `/gestor/importacao?aba=mapas` |
 | `importacao_aguardando` | Lotes de importação em prévia (aguardando confirmação) | `/gestor/importacao` |
+| `contas_exemplo` | Usuários **ativos** da equipe com e-mail de exemplo do `seed:dev` (`admin@mantiqueira.com`, `funcionario@mantiqueira.com`, `gerente@mantiqueira.com`). Título "Contas de exemplo"; detalhe "Contas de exemplo ainda ativas. Troque a senha ou desative." | `/gestor/equipe` |
+| `contatos_exemplo` | Contatos de Configurações (`email_contato`, `telefone_contato`, `whatsapp`) que contêm "exemplo" (ex.: `atendimento@mantiqueira-exemplo.com.br`) ou são os telefones de teste do `seed:demo` (`1936330000`, `5519999990000`). `quantidade` = quantos desses campos; o detalhe diz quais: "Contato de exemplo em Configurações (e-mail de contato, WhatsApp). Troque pelo contato real." Título "Contatos de exemplo" | `/gestor/configuracoes` |
+
+Os dois avisos de dados de exemplo somem sozinhos quando a conta é desativada ou muda de e-mail e quando o contato é trocado ou apagado. São só avisos: **não bloqueiam o login** nem nada mais. Não há migration nem comando novo: a conta é feita na hora, a cada chamada.
 
 Só entram os avisos com `quantidade` maior que 0, sempre nessa ordem. `total` é o **número de avisos** da lista (não a soma das quantidades) e é igual a `avisos_total` de `/painel/contadores`. `rota` é a rota da tela no front.
 
@@ -948,7 +971,7 @@ Só entram os avisos com `quantidade` maior que 0, sempre nessa ordem. `total` �
 | POST | `/cms` | equipe | Cria (multipart) |
 | PATCH | `/cms/:id` | equipe | Edita (JSON ou multipart) |
 | PUT | `/cms/ordem` | equipe | Reordena |
-| DELETE | `/cms/:id` | equipe | Exclui banner e imagem |
+| DELETE | `/cms/:id` | exclusão | Exclui banner e imagem |
 
 - `GET /cms`: banners no ar (ativos e dentro da janela `inicio_em`/`fim_em`), na `ordem` definida. `{ "banners": [{ "id_banner": 1, "titulo": "Promo", "link": "/promocoes", "imagem_url": "/arquivos/uploads/<uuid>.png", "ordem": 1, "destino": { "tipo": "link", "id": null, "link": "/promocoes" } }] }`.
 - `GET /cms/todos`: objetos completos (`tipo_destino`, `id_destino`, `ativo`, `inicio_em`, `fim_em`, `criado_em`, `atualizado_em`) + `destino` + `situacao`: `no_ar`, `agendado`, `expirado` ou `inativo`.
@@ -966,7 +989,7 @@ Textos editáveis do site, identificados por uma chave (ex.: `sobre`, `politica-
 | GET | `/cms/blocos/:chave` | público | Um bloco (inativo só para a equipe) |
 | PUT | `/cms/blocos/:chave` | equipe | Cria ou substitui |
 | PATCH | `/cms/blocos/:chave` | equipe | Liga ou desliga (`{ "ativo": false }`) |
-| DELETE | `/cms/blocos/:chave` | equipe | Exclui |
+| DELETE | `/cms/blocos/:chave` | exclusão | Exclui |
 
 `PUT /cms/blocos/politica-de-entrega`:
 ```json
@@ -994,7 +1017,7 @@ A equipe edita a página inicial por três blocos de chave fixa, com o conteúdo
 | GET | `/cms/blocos/home.abertura` | público | Um bloco (inativo: `404` para o público) |
 | PUT | `/cms/blocos/:chave` | equipe | `{ "conteudo": { ... }, "ativo"?: true }`: cria ou substitui |
 | PATCH | `/cms/blocos/:chave` | equipe | Liga ou desliga (`{ "ativo": false }`) |
-| DELETE | `/cms/blocos/:chave` | equipe | Exclui (e apaga as imagens que nenhum outro bloco usa) |
+| DELETE | `/cms/blocos/:chave` | exclusão | Exclui (e apaga as imagens que nenhum outro bloco usa) |
 | POST | `/cms/imagens` | equipe | Envia uma imagem (multipart, campo `arquivo`: JPG, PNG ou WEBP, até **2 MB**) → `201 { "url": "/arquivos/uploads/<uuid>.png" }` |
 
 `PUT /cms/blocos/home.abertura`:
@@ -1022,7 +1045,7 @@ A equipe edita a página inicial por três blocos de chave fixa, com o conteúdo
 - Erros: `422 VALIDACAO` com `detalhes` por campo, com o caminho (`conteudo.titulo`, `conteudo.itens[1].texto`, `conteudo.botao_destino.id_destino`, `conteudo.imagens[0]`); chave `home.*` desconhecida: `422` (chaves aceitas: `home.abertura`, `home.faixa`, `home.beneficios`, `home.marcas`). Visitante `401`, cliente `403` em `PUT`, `PATCH`, `DELETE` e `POST /cms/imagens`.
 - **`home.marcas`** (vitrine de marcas):
   - `marca_slug` (obrigatório): slug de uma marca **ativa** de `GET /marcas`, sem repetir no bloco. A marca é guardada pelo id: renomear a marca depois não quebra o bloco.
-  - `texto`: texto puro até 140 (aceita quebra de linha). `cor` (obrigatório): `azul-escuro`, `azul`, `vermelho`, `verde`, `roxo` ou `grafite` (o front define a cor real de cada id).
+  - `texto`: texto puro até 140 (aceita quebra de linha). `cor` (obrigatório): um dos nomes `azul-escuro`, `azul`, `vermelho`, `verde`, `roxo` ou `grafite` (o front define a cor real de cada id) **ou** um código hexadecimal `#RRGGBB` (6 dígitos; guardado e devolvido em minúsculas, ex.: `#1A2B3C` vira `#1a2b3c`; `#fff` de 3 dígitos não vale). Os blocos já salvos com nomes continuam iguais. Cor inválida: `400 VALIDACAO` com a mensagem "cor deve ser um dos nomes da lista ou um código #RRGGBB" (`detalhes[].campo`: `conteudo.itens[N].cor`); os outros erros do bloco seguem em `422`.
   - `imagem`: URL do próprio upload (`POST /cms/imagens`) **ou** a foto (`imagem_url`) de um produto **da própria marca**; foto de outra marca ou link externo: `422`. A foto de produto nunca é apagada pelo CMS.
   - `ativo` (padrão `true`): item desligado continua salvo, mas **não aparece para o público**.
   - Resposta: cada item com `marca_slug` e `marca: { id_marca, nome, slug }` atuais (para a equipe, também `marca.ativo`). Para o público, saem os itens desligados e os de marca excluída ou desativada depois.
@@ -1044,7 +1067,7 @@ O pop-up do site é o bloco de conteúdo de chave reservada `popup`, editado pel
 | PUT | `/cms/blocos/popup` | equipe | Cria ou substitui o pop-up |
 | PATCH | `/cms/blocos/popup` | equipe | Liga ou desliga (`{ "ativo": false }`) |
 | POST | `/cms/blocos/popup/imagem` | equipe | Envia a imagem (multipart, campo `imagem`: JPEG, PNG, WEBP ou GIF; até 5 MB) |
-| DELETE | `/cms/blocos/popup` | equipe | Exclui o pop-up e a imagem |
+| DELETE | `/cms/blocos/popup` | exclusão | Exclui o pop-up e a imagem |
 
 `PUT /cms/blocos/popup`: `titulo` (obrigatório, até 150), `texto` (até 2.000), destino (`tipo_destino`, `id_destino`, `link`: [mesmo formato dos banners](#destino-do-banner-e-do-pop-up)), `inicio_em`, `fim_em` (datas sem fuso são horário de Brasília) e `ativo` (padrão `true`). A imagem enviada antes é mantida ao salvar de novo; a imagem só é enviada depois que o pop-up existe (`404` antes disso).
 `200`: `{ "mensagem": "Bloco de conteúdo salvo.", "bloco": { "chave": "popup", "titulo": "...", "conteudo": "<texto>", "ativo": true, "imagem_url": null, "destino": { "tipo": "nenhum", "id": null, "link": null }, "inicio_em": null, "fim_em": null, "atualizado_em": "..." } }`.
@@ -1206,7 +1229,7 @@ Campanhas **não aplicam desconto**: são um título, um selo de texto (ex.: "Le
 | GET | `/campanhas/:id` | equipe | Uma campanha |
 | POST | `/campanhas` | equipe | Cria |
 | PATCH | `/campanhas/:id` | equipe | Edita |
-| DELETE | `/campanhas/:id` | equipe | Exclui |
+| DELETE | `/campanhas/:id` | exclusão | Exclui |
 
 ### GET /campanhas/ativas (público)
 Os produtos vêm no mesmo formato da vitrine (`GET /produtos`), com `faixa_estoque` (o estoque exato só aparece para a equipe). Produtos desativados não aparecem. Ordem: as que terminam primeiro vêm antes.
@@ -1551,9 +1574,9 @@ Anotações internas da equipe sobre um cliente (o cliente não vê).
 |---|---|---|
 | GET | `/clientes/:id/notas` | Notas do cliente, da mais recente para a mais antiga (`?pagina=&limite=`, padrão 50) |
 | POST | `/clientes/:id/notas` | Cria `{ "texto": "..." }` (1 a 1000 caracteres) |
-| DELETE | `/clientes/:id/notas/:id_nota` | Exclui; só o **autor** da nota ou quem tem `pode_gerenciar_equipe` |
+| DELETE | `/clientes/:id/notas/:id_nota` | Exclui ([permissão `pode_excluir` + senha](#exclusões-permissão-pode_excluir-e-senha-de-confirmação)); além disso, só o **autor** da nota ou quem tem `pode_gerenciar_equipe`. Auditoria `nota_cliente.excluir` |
 
-Nota: `{ "id_nota": 3, "texto": "Pediu retorno na segunda.", "autor": { "id_usuario": 2, "nome": "Equipe A" }, "criado_em": "...", "pode_excluir": true }`. `pode_excluir` já vem calculado para quem fez a requisição. `GET` responde `{ "notas": [...], "paginacao": { ... } }`; `POST` responde `201` com `{ "mensagem": "Nota registrada.", "nota": { ... } }`; `DELETE`, `{ "mensagem": "Nota excluída." }`. Erros: `422 VALIDACAO` (texto vazio, acima de 1000 ou campo a mais), `404` (cliente ou nota inexistente), `403 ACESSO_NEGADO` (excluir nota de outra pessoa sem a permissão), `400` (id inválido).
+Nota: `{ "id_nota": 3, "texto": "Pediu retorno na segunda.", "autor": { "id_usuario": 2, "nome": "Equipe A" }, "criado_em": "...", "pode_excluir": true }`. `pode_excluir` já vem calculado para quem fez a requisição (autor ou gestor da equipe **e** com a permissão `pode_excluir` do usuário). `GET` responde `{ "notas": [...], "paginacao": { ... } }`; `POST` responde `201` com `{ "mensagem": "Nota registrada.", "nota": { ... } }`; `DELETE`, `{ "mensagem": "Nota excluída." }`. Erros: `422 VALIDACAO` (texto vazio, acima de 1000 ou campo a mais), `404` (cliente ou nota inexistente), `403 ACESSO_NEGADO` (excluir nota de outra pessoa sem a permissão), `400` (id inválido).
 
 ### GET /auditoria
 Trilha de quem alterou o quê. Filtros: `entidade`, `id_entidade`, `id_usuario`, `de` e `ate` (`AAAA-MM-DD`, inclusive, horário de Brasília), `pagina` e `limite` (padrão 50, máximo 200). Do mais recente para o mais antigo.
@@ -1857,7 +1880,7 @@ Tradução dos textos do ERP para o site, editável pela equipe (só equipe). To
 | GET | `/mapas/categorias-erp?pendentes=true\|false&busca=&pagina=&limite=` | Lista |
 | POST | `/mapas/categorias-erp` | `{ nome_erp, id_categoria, id_subcategoria?, aplicar_aos_produtos? }` → `201` |
 | PUT | `/mapas/categorias-erp/:id` | `{ id_categoria, id_subcategoria?, aplicar_aos_produtos? }` |
-| DELETE | `/mapas/categorias-erp/:id` | `204` |
+| DELETE | `/mapas/categorias-erp/:id` | `204` (as quatro exclusões de mapas pedem [`pode_excluir` + senha](#exclusões-permissão-pode_excluir-e-senha-de-confirmação)) |
 | GET | `/mapas/fabricantes?pendentes=&busca=&pagina=&limite=` | Lista |
 | POST | `/mapas/fabricantes` | `{ nome_erp, id_marca \| nome_marca_nova, aplicar_aos_produtos? }` → `201` |
 | PUT | `/mapas/fabricantes/:id` | `{ id_marca }` ou `{ nome_marca_nova }`, `aplicar_aos_produtos?` |
