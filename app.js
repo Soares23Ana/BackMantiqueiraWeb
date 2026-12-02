@@ -33,6 +33,8 @@ const carrinhoRoutes = require('./routes/carrinho');
 const carrinhosAbandonadosRoutes = require('./routes/carrinhosAbandonados');
 const auditoriaRoutes = require('./routes/auditoria');
 const redefinicoesSenhaRoutes = require('./routes/redefinicoesSenha');
+const importacoesRoutes = require('./routes/importacoes');
+const mapasRoutes = require('./routes/mapas');
 const cepRoutes = require('./routes/cep');
 const cnpjRoutes = require('./routes/cnpj');
 const autenticarToken = require('./middlewares/authMiddleware');
@@ -106,6 +108,8 @@ function criarApp() {
     api.use('/carrinhos-abandonados', carrinhosAbandonadosRoutes);
     api.use('/auditoria', auditoriaRoutes);
     api.use('/redefinicoes-senha', redefinicoesSenhaRoutes);
+    api.use('/importacoes', importacoesRoutes);
+    api.use('/mapas', mapasRoutes);
 
     app.use('/api/v1', limitadorGlobal, api);
 

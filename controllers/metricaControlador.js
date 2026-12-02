@@ -181,6 +181,52 @@ async function clientesInativos(req, res) {
     });
 }
 
+/**
+ * GET /metricas/produtos-parados?dias=30&pagina=&limite=: produtos ATIVOS com estoque > 0 sem nenhuma unidade pedida
+ * (em pedido não cancelado) nos últimos N dias (7 a 365), inclusive os que nunca foram pedidos. ultimo_pedido_em é o
+ * último pedido não cancelado com o produto, em qualquer data (null se nunca foi pedido). Os nunca pedidos vêm primeiro,
+ * depois os parados há mais tempo; empate pelo maior estoque e pelo nome.
+ */
+async function produtosParados(req, res) {
+    const dias = req.query.dias === undefined ? 30 : Number(req.query.dias);
+    if (!Number.isSafeInteger(dias) || dias < 7 || dias > 365) {
+        throw new ErroApi(400, 'FILTRO_INVALIDO', 'dias deve ser um inteiro de 7 a 365.');
+    }
+    const paginacao = lerPaginacao(req.query, { limitePadrao: 20, limiteMaximo: 100 });
+    const corte = new Date(Date.now() - dias * DIA);
+    // Último pedido por produto: agregação em itens_pedido (índice idx_itens_pedido_produto, migration 029).
+    const base = `
+        FROM produtos pr
+        LEFT JOIN marcas m ON m.id_marca = pr.id_marca
+        LEFT JOIN (
+            SELECT i.id_produto, MAX(p.data_pedido) AS ultimo_pedido_em
+            FROM itens_pedido i JOIN pedidos p ON p.id_pedido = i.id_pedido
+            WHERE p.status <> 'Cancelado'
+            GROUP BY i.id_produto
+        ) ult ON ult.id_produto = pr.id_produto
+        WHERE pr.ativo = TRUE AND pr.quantidade_estoque > 0
+          AND (ult.ultimo_pedido_em IS NULL OR ult.ultimo_pedido_em < :corte)`;
+    const [[{ total }], linhas] = await Promise.all([
+        consultar(`SELECT COUNT(*) AS total ${base}`, { corte }),
+        consultar(`SELECT pr.id_produto, pr.sku, pr.nome, m.nome AS marca, pr.quantidade_estoque AS estoque, ult.ultimo_pedido_em
+                   ${base}
+                   ORDER BY ult.ultimo_pedido_em IS NOT NULL, ult.ultimo_pedido_em ASC, pr.quantidade_estoque DESC, pr.nome ASC, pr.id_produto ASC
+                   LIMIT :limite OFFSET :offset`, { corte, limite: paginacao.limite, offset: paginacao.offset })
+    ]);
+    return res.status(200).json({
+        dias,
+        produtos: linhas.map((linha) => ({
+            id_produto: linha.id_produto,
+            sku: linha.sku,
+            nome: linha.nome,
+            marca: linha.marca,
+            estoque: Number(linha.estoque),
+            ultimo_pedido_em: linha.ultimo_pedido_em
+        })),
+        paginacao: montarPaginacao(Number(total), paginacao)
+    });
+}
+
 // Quem fez o evento: o usuário logado ou, para visitantes, a "sessao" enviada pelo front.
 // Eventos sem nenhum dos dois ficam de fora das contagens de sessões.
 const SESSAO_SQL = `CASE WHEN e.id_usuario IS NOT NULL THEN CONCAT('u', e.id_usuario)
@@ -317,6 +363,6 @@ async function cicloPedido(req, res) {
 }
 
 module.exports = {
-    resumo, visitantes, buscas, produtosMaisPedidos, clientesInativos,
+    resumo, visitantes, buscas, produtosMaisPedidos, clientesInativos, produtosParados,
     funil, produtosVistos, bannersCampanhas, pedidosPorDia, cicloPedido
 };

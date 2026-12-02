@@ -21,6 +21,10 @@ Detalhes de configuração e operação da API. O passo a passo para rodar o pro
 16. [Envio em massa de fotos por ZIP](#16-envio-em-massa-de-fotos-por-zip)
 17. [Dados pessoais e privacidade (LGPD)](#17-dados-pessoais-e-privacidade-lgpd)
 18. [Redefinição de senha](#18-redefinição-de-senha)
+19. [Avisos ao cliente: notificações e WhatsApp](#19-avisos-ao-cliente-notificações-e-whatsapp)
+20. [Decisões do projeto](#20-decisões-do-projeto)
+21. [Importação completa (planilha + fotos, em etapas)](#21-importação-completa-planilha--fotos-em-etapas)
+22. [Mapas do ERP (categorias, fabricantes e abreviações)](#22-mapas-do-erp-categorias-fabricantes-e-abreviações)
 
 ---
 
@@ -49,14 +53,17 @@ node -e "console.log(require('crypto').randomBytes(64).toString('hex'))"
 | `DB_POOL_MAX` | `10` | Conexões simultâneas no pool (1 a 100) |
 | `JWT_EXPIRES_IN` | `8h` | Duração do token: número + `s`, `m`, `h` ou `d` (ex.: `30m`, `1d`) |
 | `LIMITE_GLOBAL` | `600` | Requisições por minuto por IP em `/api/v1` |
-| `LOGIN_LIMITE` | `10` | Tentativas de login com falha a cada 15 min, por IP |
+| `LOGIN_LIMITE` | `10` | Tentativas de login com falha a cada 15 min, por **par IP + CNPJ/e-mail** (clientes diferentes atrás do mesmo IP não se bloqueiam) |
+| `LOGIN_LIMITE_IP` | `100` | Trava larga: falhas de login a cada 15 min do mesmo IP, somando todos os identificadores |
+| `LOGIN_LIMITE_IDENTIFICADOR` | `10` | Tentativas de login com falha a cada 15 min para o mesmo CNPJ ou e-mail, de qualquer IP (login certo zera; veja [Riscos aceitos](#login-travado-por-terceiros)) |
+| `WHATSAPP_PROVIDER` | `nenhum` | Provedor de envio automático de WhatsApp. Hoje só `nenhum` (o envio é semiautomático, pela equipe); outro valor impede a API de subir ([avisos ao cliente](#19-avisos-ao-cliente-notificações-e-whatsapp)) |
 | `CADASTRO_LIMITE` | `10` | Cadastros por hora, por IP |
 | `CORS_ORIGINS` | — | Origens do front liberadas além das padrão ([CORS](#6-cors)) |
 | `TRUST_PROXY` | — | `1` quando a API fica atrás de proxy (ex.: Nginx na EC2), para os limites verem o IP real (sem isso, todos os visitantes contam como um IP só) |
 | `JOBS_ATIVOS` | `true` (exceto nos testes) | `false` desliga os [jobs agendados](#8-jobs-agendados) |
 | `JOB_CATALOGO_CRON`, `JOB_CARGA_COMPLETA_CRON`, `JOB_ESTOQUE_CRON` | `0 * * * *`, `0 0 * * *`, `*/30 * * * *` | Horários dos jobs (cron de 5 campos); validados ao iniciar |
 | `IMPORTACAO_DIR` | `./importacao` | Pasta com `entrada/`, `processados/` e `rejeitados/` usada pelos jobs |
-| `MAPA_CATEGORIAS` | `./seeds/mapa_categorias.csv` | Mapa de `CATEGORIA - Cad. ERP` para categoria e subcategoria ([importação](#7-importação-de-catálogo-planilhas-xlsx-e-csv)) |
+| `MAPA_CATEGORIAS` | `./seeds/mapa_categorias.csv` | CSV da **carga inicial** do mapa de categorias do ERP, lido só por `npm run preparar` / `npm run mapas:carregar` (depois o mapa fica no banco; ver [seção 22](#22-mapas-do-erp-categorias-fabricantes-e-abreviações)) |
 | `UPLOADS_DIR` | `./publico/uploads` | Pasta das fotos enviadas; em produção, fora do projeto ([uploads](#14-fotos-enviadas-uploads)) |
 | `BACKUP_DIR` | `../backups-fotos` | Pasta dos ZIPs gerados por `npm run backup:fotos` |
 | `BACKUP_FOTOS_MANTER` | `7` | Quantas cópias de fotos manter (1 a 365) |
@@ -65,7 +72,7 @@ node -e "console.log(require('crypto').randomBytes(64).toString('hex'))"
 | `LOG_FORMAT` | `texto` em dev, `json` em produção | Formato dos logs |
 | `JSON_LIMIT` | `200kb` | Tamanho máximo do corpo JSON |
 | `VALIDAR_CNPJ_RECEITA` | `true` em produção, `false` em dev e testes | O cadastro consulta o CNPJ na Receita: precisa existir e estar `ATIVA`, e a razão social vem de lá ([serviços externos](#11-serviços-externos-cep-e-cnpj)) |
-| `SEED_SENHA` | `Mantiqueira@2026` | Senha dos usuários criados pelo `seed:dev` |
+| `SEED_SENHA` | — (gera uma aleatória) | Senha dos usuários criados pelo `seed:dev` (8 a 72 caracteres). Sem ela, o seed gera uma senha aleatória e a mostra **uma vez** no terminal |
 | `SEED_DEV_PERMITIR_REMOTO` | — | `1` permite os seeds de teste num `DB_HOST` do RDS que seja um banco de testes |
 
 A equipe (funcionário, gerente, admin) não é criada por variável: o gestor cria em `POST /api/v1/admin/usuarios`.
@@ -87,6 +94,22 @@ location /api/ {
 ```
 O mesmo vale para `/arquivos/` e `/saude` se passarem pelo Nginx.
 
+**Tamanho dos envios no Nginx:** o padrão do Nginx (`client_max_body_size 1m`) recusa a importação completa, que recebe planilha (até 10 MB) + ZIP de fotos (até 200 MB) numa só requisição. Libere só na rota da importação e aumente o tempo de leitura do corpo:
+```nginx
+location /api/v1/importacoes/previa {
+    client_max_body_size 215m;
+    client_body_timeout 300s;
+    proxy_request_buffering off;
+    proxy_read_timeout 300s;
+    proxy_pass http://127.0.0.1:3000;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+}
+```
+As demais rotas de envio ficam bem com `client_max_body_size 25m` (planilha de 5 MB do `/produtos/importar`, ZIP de 20 MB do `/produtos/imagens/lote`, imagem de 5 MB). Sem isso o Nginx devolve `413 Request Entity Too Large` antes de chegar à API.
+
 **Migrations 025 e 026 (pedido de nova senha):** a 026 **evolui a tabela criada pela 025** (`RENAME TABLE solicitacoes_redefinicao TO pedidos_redefinicao_senha` + `ALTER TABLE`), então as **duas** precisam ser aplicadas, **em ordem**, com `npm run migrar` (o runner já segue a ordem). Confira com `npm run migrar:status`: a lista de pendentes deve ficar vazia. Antes de migrar, faça **backup/snapshot do RDS**. O DDL do MySQL **não é transacional**: se a 026 falhar no meio, o banco pode ficar pela metade; nesse caso **restaure o snapshot e avise a equipe de desenvolvimento** em vez de tentar rodar de novo.
 
 > O `.env` tem dados sensíveis e é ignorado pelo Git (`.gitignore`). Para compartilhar a estrutura das variáveis com a equipe, use o `.env.example`.
@@ -95,20 +118,46 @@ O mesmo vale para `/arquivos/` e `/saude` se passarem pelo Nginx.
 
 ## 2. Banco de dados e migrations
 
-A estrutura do banco é versionada em `migrations/` (`001` a `027`: `001_*.sql`, `002_*.js`, ...). A API **não altera o banco sozinha** (o `sequelize.sync()` foi removido).
+A estrutura do banco é versionada em `migrations/` (`001` a `034`: `001_*.sql`, `002_*.js`, ...). A API **não altera o banco sozinha** (o `sequelize.sync()` foi removido).
 
 ```bash
-npm run migrar          # cria o banco se não existir e aplica as migrations pendentes
+npm run preparar        # O COMANDO A RODAR: migrations pendentes + carga dos mapas do ERP e das abreviações
 npm run migrar:status   # só lista o que está pendente
 ```
 
-- **Banco novo**: rode `npm run migrar`, ou execute o `BancoMantiqueira.sql` no MySQL Workbench (ele é gerado a partir das migrations).
-- **Banco existente** (criado pelo `BancoMantiqueira.sql` antigo ou pelo `sync()`): rode `npm run migrar`. A `002_normalizar_estrutura` converte status antigos de pedido, remove índices duplicados criados pelo `sync()` e corrige a FK que apagava pedidos junto com o cliente. Os scripts de `migrations/legado/` não precisam mais ser executados.
-- Ao subir, a API avisa no log se houver migrations pendentes.
+`npm run preparar` roda, em ordem, as migrations pendentes (`npm run migrar`) e a carga dos mapas (`npm run mapas:carregar`). É **idempotente**: pode rodar quantas vezes quiser; migrations já aplicadas são puladas e a carga dos mapas só insere o que falta, sem duplicar nem mudar o que a equipe já mapeou. Os dois comandos continuam existindo separados, mas não é preciso usá-los.
+
+- **Banco novo**: rode `npm run preparar`.
+- **Restaurou o `BancoMantiqueira.sql`** no MySQL Workbench (ele é gerado a partir das migrations e só tem a estrutura): rode `npm run preparar` em seguida, para carregar os mapas.
+- **Atualizando a nuvem** (EC2 + RDS): faça um **snapshot do RDS antes** (DDL no MySQL não é transacional: uma migration interrompida não volta sozinha) e rode `npm run preparar`.
+- **Banco existente** (criado pelo `BancoMantiqueira.sql` antigo ou pelo `sync()`): rode `npm run preparar`. A `002_normalizar_estrutura` converte status antigos de pedido, remove índices duplicados criados pelo `sync()` e corrige a FK que apagava pedidos junto com o cliente. Os scripts de `migrations/legado/` não precisam mais ser executados.
+- Ao subir, a API avisa no log se houver migrations pendentes ("rode npm run preparar").
+- `GET /saude/detalhado` (equipe) mostra `banco.migracoes_pendentes`, `banco.tabelas_ausentes` (tabelas dos mapas e das importações que deveriam existir) e `banco.aviso: "migrations pendentes: rode npm run preparar"`, com `status: "degradado"`. Se uma tela consultar uma tabela ou coluna que ainda não existe, a API responde `503 MIGRATIONS_PENDENTES` ("O banco de dados está desatualizado (migrations pendentes): rode npm run preparar.") em vez de `500`.
 
 A `013_cnpj_alfanumerico` passa a aceitar o CNPJ alfanumérico da Receita: a restrição `ck_usuarios_cnpj` exige 12 caracteres `[0-9A-Z]` (maiúsculos) seguidos de 2 dígitos, em `VARCHAR(14)`. Os CNPJs numéricos já gravados continuam válidos.
 
 **Migration 027 (selo de pedidos não vistos):** adiciona `pedidos.visto_em` (DATETIME, NULL = ninguém da equipe abriu), `pedidos.visto_por` (id do usuário da equipe, com FK `ON DELETE SET NULL`, então excluir o usuário não é barrado) e o índice `idx_pedidos_visto_em`. **Na mesma migration, todos os pedidos que já existem são marcados como vistos** (`visto_em = NOW()`, `visto_por` nulo), para o selo não nascer enorme no primeiro dia; ela só faz isso na primeira vez (se a coluna já existir, não remarca nada). Rode `npm run migrar` e faça snapshot antes, como nas demais.
+
+**Migration 028 (notificações e aviso por WhatsApp):** cria `notificacoes_cliente` (`id_notificacao`, `id_usuario` e `id_pedido` com FK `ON DELETE CASCADE`, `tipo` ENUM `status_pedido`, `titulo`, `mensagem`, `lida_em` NULL = não lida, `criado_em`; índices por usuário/data, usuário/lida e pedido) e adiciona em `pedidos` as colunas `cliente_avisado_em` (DATETIME NULL) e `ultimo_status_avisado` (ENUM dos status, NULL). Não mexe em dados existentes: pedidos antigos ficam `cliente_avisado: false` e sem notificações.
+
+**Migration 029 (índice para "Mais pedidos"):** cria `idx_itens_pedido_produto (id_produto, id_pedido, quantidade)` em `itens_pedido`, para somar as unidades por produto (`ordenar=mais_pedidos`, `meus_mais_pedidos`, `ja_comprei` e métrica de produtos parados) sem ler a tabela inteira. Só índice; em tabelas grandes, rode fora do horário de pico.
+
+**Migration 030 (código de barras e origem do ERP):** adiciona em `produtos` as colunas `codigo_barras` (VARCHAR(14), NULL, índice **único** `uk_produtos_codigo_barras`), `categoria_erp` e `fabricante_erp` (VARCHAR(255), NULL, com índice; o texto original do portfólio, chave dos mapas). Produtos existentes ficam com as três nulas.
+
+**Migration 031 (mapas do ERP no banco):** cria `mapa_categorias_erp` (`nome_erp`, `nome_normalizado` único, `id_categoria`/`id_subcategoria` com FK `ON DELETE SET NULL`), `mapa_fabricantes` (`nome_erp`, `nome_normalizado` único, `id_marca` com FK `ON DELETE SET NULL`) e `abreviacoes` (`palavra` única, `expansao`, `tipo` `expandir`|`ambigua`|`minuscula`). Na mesma migration: **carga inicial** das abreviações a partir de `config/abreviacoes.json` e das linhas de `seeds/mapa_categorias.csv` cujas categoria e subcategoria **já existem** no banco (ela não cria categorias). O `npm run preparar` faz em seguida a carga completa (`mapas:carregar`): cria as categorias do site que faltarem e completa o mapa e o dicionário, sem mudar o que a equipe já mapeou. Depois disso, **os arquivos não são mais lidos**: a equipe edita os mapas pela tela (`/mapas`).
+
+**Migration 032 (importação completa):** cria `importacoes_lote` (status `previa` | `processando` | `concluida` | `falha` | `cancelada` | `desfeita`, nomes dos arquivos, opções, resumo, pendências, erros, avisos, progresso e a análise linha a linha em JSON, datas de criação, confirmação, conclusão e desfazer) e `importacoes_itens` (produto criado ou alterado por um lote, com o estado anterior do catálogo em `antes` e as fotos aplicadas). Só tabelas novas.
+
+**Migration 034 (nome editado à mão):** `produtos.nome_manual` (BOOLEAN, padrão FALSE). A importação e o "aplicar aos produtos" das abreviações só trocam o nome de quem tem `nome_manual = FALSE`; a edição do nome na tela, o cadastro manual, a coluna `nome` da planilha e o nome definido na prévia ligam o campo. Nos produtos que já existem, a migration marca TRUE quem não tem `nome_erp`, quem tem edição de nome na auditoria (`produto.editar` com `alteracoes.nome`) ou quem tem nome diferente do que o gerador antigo daria do `nome_erp` (o resto foi gerado e pode ser corrigido pelo dicionário novo). Ao rodar, ela informa quantos marcou e por quê: "nome_manual: N de T produto(s) marcados como nome editado à mão (X sem nome do ERP, Y com edição do nome na auditoria, Z com nome diferente do gerado)".
+
+**Regerar os nomes que não foram editados à mão (`npm run nomes:regerar`, `scripts/regerar-nomes.js`):** o grupo "Z com nome diferente do gerado" mistura nomes escolhidos pela equipe com nomes gerados por um dicionário que mudou depois (ex.: a equipe trocou a expansão de uma abreviação). O comando, **sem opções, só simula** e lista:
+- os que ficam como estão, por prova de edição à mão: sem nome do ERP; nome gravado pela tela (auditoria `produto.criar` ou `produto.editar` com o nome); nome definido na prévia ou coluna "nome" de uma importação concluída (não desfeita); SKUs em `--manter`;
+- os automáticos (`nome_manual = FALSE`) com o nome desatualizado;
+- os marcados como manuais **sem prova** de edição à mão.
+
+`--csv=arquivo.csv` grava a lista completa (grupo, SKU, nome atual, nome novo) para a equipe conferir; `--manter=SKU1,SKU2` protege os nomes que ela confirmar; `--aplicar` grava: gera o nome dos dois últimos grupos com o gerador e o dicionário atuais, volta `nome_manual` para FALSE e registra cada produto na auditoria (`produto.nome_regerado`, com antes e depois). Rodar de novo não muda nada. **Limite:** a rota antiga `POST /produtos/importar` com a coluna "nome" e edições feitas direto no banco não deixam registro; esses nomes aparecem como "sem prova" e só ficam protegidos com `--manter`. Na nuvem: snapshot do RDS, simulação com `--csv`, conferência da equipe e então `--aplicar`. Não há rota nova (o contrato da API não muda); para uma palavra só, a tela já tem `aplicar_aos_produtos` nas abreviações.
+
+**Migration 033 (regras de marca por nome):** cria `mapa_marcas_nome` (`palavra`, `nome_normalizado` único, `id_marca` com FK para `marcas` em cascata, `prioridade`, `ativo`). Só a tabela: as regras iniciais, as marcas que faltam e o mapa dos fabricantes COLGATE, KIMBERLY-CLARK, OTC - HYPERA PHARMA e OTC - RECKITT entram pela carga de `npm run preparar` (`seeds/marcas_por_nome.json`), idempotente e sem sobrescrever edições da equipe.
 
 Para alterar o banco, **crie uma migration nova** com o próximo número (nunca edite uma já aplicada; o runner detecta pelo checksum) e depois rode `npm run schema:gerar` para atualizar o `BancoMantiqueira.sql`.
 
@@ -121,7 +170,7 @@ npm run seed:catalogo                         # importa seeds/catalogo_inicial.c
 npm run seed:catalogo -- --simular            # mostra o que mudaria, sem gravar
 npm run seed:catalogo -- --desativar-ausentes # desativa TODO produto que não está no CSV (não só os antigos SKU-1xx)
 npm run seed:catalogo -- --arquivo=caminho.csv # usa outro arquivo
-npm run seed:dev                              # usuários de teste (recusa produção e RDS)
+npm run seed:dev                              # usuários de teste (recusa produção e RDS); a senha aparece no terminal
 npm run seed:dev -- --redefinir-senhas        # volta a senha dos usuários de teste já existentes
 npm run seed:demo                             # dados de demonstração (recusa produção e RDS)
 ```
@@ -133,7 +182,7 @@ Colunas de `seeds/catalogo_inicial.csv` (o catálogo real): `sku` (código do po
 - **Produtos antigos sem correspondência** (SKU `SKU-123` que nem o arquivo nem um `sku_antigo` aproveitou) ficam **desativados**, nunca apagados; produtos com outros SKUs (cadastrados à mão) não são tocados. Como em toda carga que desativa, nada é desativado se o arquivo tiver erro.
 - O relatório mostra `skus_trocados`, `criados`, `atualizados`, `desativados` e as pendências da importação (`abreviacoes_pendentes`, `categorias_sem_mapa`). Use `--simular` antes.
 
-**`seed:dev`** cria os usuários abaixo com a senha `Mantiqueira@2026` (troque com `SEED_SENHA`). A senha só vale para os usuários criados naquela execução; `-- --redefinir-senhas` volta a senha dos que já existiam.
+**`seed:dev`** cria os usuários abaixo. **A senha aparece no terminal ao rodar o seed:** com `SEED_SENHA` no `.env` (8 a 72 caracteres), todos usam essa senha e o terminal só diz que é "a definida em SEED_SENHA"; sem ela, o seed gera uma senha aleatória forte e a imprime **uma única vez** (anote: ela não fica gravada em lugar nenhum além do hash no banco). A senha só vale para os usuários criados naquela execução; `-- --redefinir-senhas` aplica a senha (a de `SEED_SENHA` ou uma nova gerada) aos que já existiam. Se ninguém foi criado nem redefinido, nenhuma senha é mostrada. O `seed:demo` não cria usuários, então não tem senha. Nenhuma senha fixa fica no código nem na documentação.
 
 | Perfil | Login | Observação |
 |---|---|---|
@@ -211,18 +260,32 @@ O mesmo formato serve para o upload (`POST /produtos/importar`, ver [API.md](API
 
 | Cabeçalho | Vira |
 |---|---|
-| `CÓDIGO`, `codigo`, `cod` | `sku` |
-| `PRODUTO` | `nome_erp` (nome original do portfólio; dele sai o `nome` de exibição) |
-| `FABRICANTE` | `marca` (criada se não existir) |
-| `CATEGORIA - Cad. ERP` | `categoria_erp` (passa pelo mapa de categorias, abaixo) |
-| `categoria`, `subcategoria` | `categoria`, `subcategoria` |
-| `estoque`, `quantidade`, `saldo` | `estoque` |
+| `CÓDIGO`, `codigo`, `COD`, `sku` | `sku` |
+| `PRODUTO`, `nome_erp` | `nome_erp` (nome original do portfólio; dele sai o `nome` de exibição) |
+| `FABRICANTE` | marca do site pelo **mapa de fabricantes**; o texto original fica em `fabricante_erp` |
+| `marca` | `marca` direta (criada se não existir; tem prioridade sobre `FABRICANTE`) |
+| `CATEGORIA - Cad. ERP`, `categoria_erp` | `categoria_erp` (passa pelo **mapa de categorias do ERP**) |
+| `CATEGORIA` | categoria do site **ou** do ERP: ver "Coluna CATEGORIA ambígua" abaixo |
+| `SUBCATEGORIA` | `subcategoria` do site (vence o mapa) |
+| `CÓDIGO DE BARRAS`, `EAN`, `GTIN`, `COD BARRAS`, `codigo_barras` | `codigo_barras` |
+| `DESCRIÇÃO`, `descricao` | `descricao` |
+| `estoque`, `QUANTIDADE`, `SALDO` | `estoque` |
 
-Qualquer outra coluna (por exemplo `CÓDIGO DE BARRAS`) é **ignorada, sem erro**, e listada em `relatorio.colunas_ignoradas`.
+Os cabeçalhos são comparados **sem maiúsculas, sem acentos e sem espaços nas pontas** (`FABRICANTE ` com espaço no fim é `FABRICANTE`). Qualquer outra coluna é **ignorada, sem erro**, e listada em `relatorio.colunas_ignoradas`; coluna repetida vale a primeira.
 
-**Nome de exibição:** o original fica em `produtos.nome_erp` e o `nome` é gerado pelo dicionário editável `config/abreviacoes.json` (`SAB.` → Sabonete, `SH` → Shampoo, `LOC.HID.` → Loção Hidratante...), com capitalização de título (preposições em minúsculas), unidades e `C/8` mantidos e o `*` final removido. As abreviações **ambíguas** (`ED.`, `RP.`, `P.`, `PRES.`, `CHUP.`, `AP.`, listadas em `ambiguas` no JSON) e qualquer outra abreviação terminada em ponto que não esteja no dicionário **não são expandidas**: vão para `relatorio.abreviacoes_pendentes` para a equipe decidir e acrescentar ao dicionário (o arquivo é relido quando muda, sem reiniciar). Se a planilha já trouxer a coluna `nome`, ele não é alterado pela geração. Num produto existente, o `nome` só é trocado se ainda for igual ao gerado a partir do `nome_erp` anterior (ninguém o editou à mão); o `nome_erp` sempre acompanha a planilha.
+**Célula vazia nunca apaga.** Só o que está preenchido é gravado: um valor preenchido substitui o do site ("a planilha manda"), e uma célula vazia mantém o que o produto já tem (nome, descrição, imagem, marca, categoria, código de barras...). Para limpar um campo, use a tela do produto. Produto novo sem nome (nem `nome` nem `PRODUTO`) é erro da linha.
 
-**Categoria e subcategoria na planilha:** as colunas `categoria` e `subcategoria` criam o que faltar (a subcategoria fica sob a categoria da mesma linha; `subcategoria` sem `categoria` é erro da linha) e o produto aponta para a subcategoria quando houver. A coluna `CATEGORIA - Cad. ERP` do portfólio passa pelo **mapa** `seeds/mapa_categorias.csv` (colunas `categoria_erp;categoria;subcategoria`, sem diferenciar maiúsculas nem acentos; caminho em `MAPA_CATEGORIAS`, padrão `./seeds/mapa_categorias.csv`, relido a cada importação). Categoria do portfólio **sem mapa**: o produto novo entra sem categoria, o produto existente mantém a que tem, **nenhuma categoria é criada** e o valor vai para `relatorio.categorias_sem_mapa` (`{ categoria_erp, ocorrencias }`) para a equipe completar o mapa. Se o arquivo do mapa não existir, todas ficam sem mapa e o relatório avisa.
+**Código de barras:** só dígitos, com 8, 12, 13 ou 14; com 11 dígitos (o Excel tirou o zero da frente do UPC-A) é aceito e gravado com o zero (12). O dígito verificador do EAN-13 e do EAN-8 é conferido. Código inválido, repetido no arquivo ou já usado por **outro** produto é erro da linha (as demais entram). `GET /produtos?busca=` também acha pelo código (equipe e público).
+
+**Coluna CATEGORIA ambígua:** quando a planilha tem só `CATEGORIA` (sem `CATEGORIA - Cad. ERP` nem `SUBCATEGORIA`), a importação compara os valores distintos (sem acento/maiúsculas) com (a) o mapa do ERP e (b) os nomes das categorias e subcategorias do site: (a) ≥ 60% e (a) > (b) → lê como ERP (passa pelo mapa); (b) ≥ 60% e (b) ≥ (a) → lê como categoria do site; senão `interpretacao_categoria = "ambigua"`. Na importação completa a prévia pede a escolha (`categoria_como`); no fluxo antigo (`/produtos/importar` e jobs) a ambígua é lida como categoria do site, com aviso. `relatorio.interpretacao_categoria` e `estatistica_categoria` mostram o resultado.
+
+**Nome de exibição:** o original fica em `produtos.nome_erp` e o `nome` é gerado pelo dicionário de abreviações **do banco** (tabela `abreviacoes`, editável em `/mapas/abreviacoes`; `config/abreviacoes.json` é só a carga inicial) (`SAB.` → Sabonete, `SH` → Shampoo, `LOC.HID.` → Loção Hidratante...), com capitalização de título (preposições em minúsculas), unidades e `C/8` mantidos e o `*` final removido. As abreviações **ambíguas** (`ED.`, `RP.`, `P.`, `PRES.`, `CHUP.`, `AP.`, listadas em `ambiguas` no JSON) e qualquer outra abreviação terminada em ponto que não esteja no dicionário **não são expandidas**: vão para `relatorio.abreviacoes_pendentes` para a equipe decidir e acrescentar ao dicionário (a edição vale na próxima importação, sem reiniciar). Se a planilha já trouxer a coluna `nome`, ele não é alterado pela geração. Num produto existente, o `nome` só é trocado se ainda for igual ao gerado a partir do `nome_erp` anterior (ninguém o editou à mão); o `nome_erp` sempre acompanha a planilha.
+
+**Categoria e subcategoria na planilha:** as colunas `categoria` e `subcategoria` do site criam o que faltar (a subcategoria fica sob a categoria da mesma linha; com a coluna `categoria` presente, `subcategoria` sem `categoria` é erro da linha) e o produto aponta para a subcategoria quando houver. **A subcategoria da planilha vence o mapa:** sem a coluna `categoria`, a `SUBCATEGORIA` usa a subcategoria existente com esse nome (de preferência sob a categoria que o mapa do ERP daria) ou é criada sob a categoria do mapa; sem mapa e sem subcategoria existente, a linha fica sem categoria e o relatório avisa. Sem categoria/subcategoria do site, a coluna `CATEGORIA - Cad. ERP` passa pelo **mapa de categorias do ERP no banco** ([seção 22](#22-mapas-do-erp-categorias-fabricantes-e-abreviações)). Categoria do ERP **sem mapa**: o produto novo entra **ativo e sem categoria** (aparece no aviso "produtos sem categoria"), o existente mantém a que tem, **nenhuma categoria é criada**, o valor vai para `relatorio.categorias_sem_mapa` e vira uma **entrada pendente** do mapa. Quando a equipe mapear, `aplicar_aos_produtos` categoriza os produtos que ficaram sem categoria.
+
+**Fabricante:** `FABRICANTE` passa pelo mapa de fabricantes. Mapeado: usa a marca do mapa. Sem mapa: vira (ou reutiliza) uma marca **com o mesmo nome** do fabricante, como antes dos mapas, e uma entrada pendente do mapa é criada (escolhemos "mesmo nome" e não "Outras marcas" porque é o comportamento que o código já tinha e não junta fabricantes diferentes numa marca só). Ao mapear depois, `aplicar_aos_produtos` move para a marca escolhida os produtos que estão sem marca ou com a marca automática de mesmo nome.
+
+**Estoque ausente:** sem a coluna de estoque, produtos **novos** entram com estoque 0 (indisponíveis) e o relatório avisa (`produtos_sem_estoque_inicial`); os existentes mantêm o estoque.
 
 **Estoque sem perder pedidos recentes (`gerado_em`):** as planilhas de estoque são preparadas pela equipe e podem ficar horas até serem importadas; nesse intervalo entram pedidos. Por isso, em toda importação com a coluna `estoque`, dentro da transação e com as linhas de produto bloqueadas, o estoque gravado é `max(0, estoque_da_planilha − soma das quantidades dos itens de pedidos NÃO cancelados criados DEPOIS de gerado_em, para aquele produto)`. A coluna opcional `gerado_em` (horário de São Paulo; texto `AAAA-MM-DD HH:MM[:SS]` ou `DD/MM/AAAA HH:MM[:SS]`, ou data do Excel) vale por linha; sem ela usa-se a **data de modificação do arquivo** nos jobs de pasta e o **horário do envio** no upload manual (importações por script, como o `seed:catalogo`, não descontam). A movimentação de estoque registra na observação o estoque da planilha e o desconto aplicado; o relatório traz `total_descontado`, `produtos_com_desconto` e `gerado_em_padrao`, e `sincronizacoes_log.estoque_descontado` guarda o total (migration 023). Pedido cancelado não conta (o cancelamento já devolveu o estoque). Um `gerado_em` no futuro é erro da linha.
 
@@ -235,7 +298,8 @@ Qualquer outra coluna (por exemplo `CÓDIGO DE BARRAS`) é **ignorada, sem erro*
 | Coluna | Conteúdo |
 |---|---|
 | `sku` | Identificador do produto (upsert por SKU) |
-| `nome` | Obrigatório para produto novo |
+| `codigo_barras` | EAN/GTIN: 8, 12, 13 ou 14 dígitos (11 vira 12), único |
+| `nome` | Obrigatório para produto novo (ou `PRODUTO`/`nome_erp`, de onde o nome é gerado) |
 | `categoria`, `subcategoria`, `marca` | Nome; criadas automaticamente se não existirem (a subcategoria fica sob a `categoria`) |
 | `descricao` | Texto |
 | `destaques` | Itens separados por `\|` |
@@ -245,6 +309,7 @@ Qualquer outra coluna (por exemplo `CÓDIGO DE BARRAS`) é **ignorada, sem erro*
 | `preco` | Opcional; nunca aparece para clientes |
 | `estoque` | Quantidade atual; vazio mantém o estoque. Mudanças viram movimentações `importacao` |
 | `nome_erp` | Nome original do portfólio (vem de `PRODUTO`) |
+| `categoria_erp`, `fabricante_erp` | Categoria e fabricante do ERP (vêm de `CATEGORIA - Cad. ERP` e `FABRICANTE`); passam pelos mapas |
 | `sku_antigo` | Opcional: o produto que hoje tem esse SKU troca para o `sku` da linha (mesmo id e pedidos) |
 | `gerado_em` | Opcional: quando a planilha de estoque foi gerada (horário de São Paulo); pedidos posteriores são descontados do `estoque` |
 
@@ -252,7 +317,9 @@ Qualquer outra coluna (por exemplo `CÓDIGO DE BARRAS`) é **ignorada, sem erro*
 - `status`: `sucesso`, `parcial` (algumas linhas rejeitadas) ou `falha` (arquivo ilegível ou todas as linhas com erro).
 - **Proteção:** a carga completa só desativa produtos ausentes quando o arquivo não tem nenhum erro; um arquivo vazio ou truncado não esvazia o catálogo.
 - Cada importação (upload ou job) fica em `sincronizacoes_log`, consultável em `GET /produtos/importacoes`.
-- O relatório traz também `formato` (`csv` ou `xlsx`), `abreviacoes_pendentes`, `categorias_sem_mapa` e `colunas_ignoradas`.
+- O relatório traz também `formato` (`csv` ou `xlsx`), `abreviacoes_pendentes`, `categorias_sem_mapa`, `pendencias_mapa` (entradas pendentes dos mapas usadas pela planilha, com ids), `produtos_sem_estoque_inicial`, `interpretacao_categoria`, `colunas_reconhecidas` e `colunas_ignoradas`.
+- **Fluxo antigo e novo usam o mesmo código:** `POST /produtos/importar`, os jobs de pasta, o `seed:catalogo` e a [importação completa](#21-importação-completa-planilha--fotos-em-etapas) chamam o mesmo `importarCatalogo`, com os mesmos mapas do banco e as mesmas regras ("vazio não apaga", "planilha manda").
+- **Modelos para download:** `GET /api/v1/importacoes/modelos/completo.xlsx` e `/estoque.xlsx` (equipe) trazem o cabeçalho aceito, 2 linhas de exemplo e uma aba "Instruções".
 
 **Arquivos de exemplo** para demonstração ficam em `importacao/exemplos/` (fora das pastas lidas pelos jobs):
 - `catalogo_exemplo.csv`: o catálogo completo com 1 produto novo e 4 alterações, seguro para a carga completa.
@@ -272,6 +339,7 @@ Fuso `America/Sao_Paulo`. A API lê arquivos colocados em `importacao/entrada/` 
 | `carga-completa` | Meia-noite | `carga_completa*.csv` ou `.xlsx` | Importa tudo e desativa produtos ausentes (só se o arquivo não tiver erro) |
 | `estoque` | A cada 30 min | `estoque*.csv` ou `.xlsx` | Aplica só `sku` e `estoque` (outras colunas são ignoradas) |
 | `limpeza-eventos` | 3h | — | Apaga eventos de uso com mais de 12 meses e links de [redefinição de senha](#18-redefinição-de-senha) expirados ou usados há mais de 7 dias |
+| `limpeza-importacoes` | De hora em hora (min 15) | — | Prévias da [importação completa](#21-importação-completa-planilha--fotos-em-etapas) com mais de 24 h viram `cancelada` e a planilha e o ZIP temporários são apagados; lotes presos em `processando` há mais de 6 h (API reiniciada no meio) viram `falha`; pastas temporárias sem lote ativo e uploads interrompidos com mais de 24 h são apagados |
 
 Os arquivos são preparados e colocados na pasta pela própria equipe. Os horários dos três primeiros vêm das variáveis `JOB_CATALOGO_CRON`, `JOB_CARGA_COMPLETA_CRON` e `JOB_ESTOQUE_CRON` (cron de 5 campos, fuso de São Paulo; padrões `0 * * * *`, `0 0 * * *` e `*/30 * * * *`). Uma expressão inválida impede a API de subir, com a mensagem apontando a variável.
 
@@ -300,7 +368,7 @@ Os exemplos de resposta estão em [API.md](API.md#12-saúde).
 Num ambiente novo (ex.: EC2 com banco no RDS), com o `.env` de produção já preenchido ([variáveis](#1-variáveis-de-ambiente)):
 
 ```bash
-npm run migrar          # cria as tabelas
+npm run preparar        # cria as tabelas e carrega os mapas do ERP
 npm run seed:catalogo   # opcional: só se quiser o catálogo inicial
 npm run criar-admin     # cria o primeiro administrador
 ```
@@ -372,6 +440,9 @@ A API consulta serviços públicos com o `fetch` nativo do Node (sem dependênci
 - **Registrado em:** 30/10/2026.
 - **Revisão:** sempre que sair uma nova versão do Sequelize, rodar `npm update sequelize` e `npm audit --omit=dev`; se o `uuid` já estiver corrigido, remover este item.
 
+### Login travado por terceiros
+<a id="login-travado-por-terceiros"></a>Além do limite por IP, o login tem limite **por identificador** (`LOGIN_LIMITE_IDENTIFICADOR`, padrão 10 falhas em 15 min; `middlewares/seguranca.js`, chave em `lib/chaveLogin.js`: minúsculas e, sem `@`, só letras e números). Ele impede adivinhar a senha de uma conta trocando de IP, mas **quem souber o CNPJ de um cliente (ou o e-mail de alguém da equipe) pode travar o login dessa pessoa por 15 minutos** errando de propósito. Aceito porque: a trava é temporária, não muda a senha nem expõe dados, e o `429` é igual para conta existente ou não. Um login certo zera o contador; a contagem fica na memória (reiniciar a API zera). Desde esta versão o limite `LOGIN_LIMITE` conta por **par IP + identificador** (antes era só por IP, o que travava todos os clientes de uma mesma rede), com uma trava larga por IP (`LOGIN_LIMITE_IP`, 100). O limite só por identificador continua (é ele que impede trocar de IP para adivinhar a senha), então o risco acima continua aceito; se virar problema, a evolução é exigir um desafio (captcha) depois de algumas falhas.
+
 ---
 
 ## 13. Regras de negócio
@@ -409,6 +480,25 @@ A API consulta serviços públicos com o `fetch` nativo do Node (sem dependênci
 - A marcação é atômica (`UPDATE ... WHERE visto_em IS NULL`, em `marcarVisto` de `servicos/pedidos.js`): em acessos simultâneos o primeiro vence e quem vê depois não troca `visto_por`. Usa `silent: true`, então não altera `atualizado_em`.
 - Cliente nunca marca e nunca recebe `visto`/`visto_em`. A listagem não marca nada. O ato de ver não vai para a auditoria.
 - `pedidos_novos` de `GET /painel/contadores` conta `visto_em IS NULL` (qualquer status, inclusive um pedido que o cliente cancelou antes de a equipe abrir). `pedidos_pendentes` segue contando por status.
+
+### Checkout: itens com problema (409)
+- `ITENS_INDISPONIVEIS` traz, por item, `motivo`, `disponibilidade` e uma `mensagem` pronta para o cliente. Para `estoque_insuficiente`: "Não temos essa quantidade disponível agora. Reduza a quantidade ou fale com a equipe." **Nenhum campo nem texto revela a quantidade em estoque** (há teste que procura chaves de estoque e números nas mensagens).
+
+### Pedidos parados
+- Configuração `horas_pedido_parado` (padrão 24, de 1 a 720). Um pedido está parado quando está em `Aguardando Separação` ou `Em Separação` e a **última mudança de status** (o `criado_em` mais novo de `pedido_historico`; sem histórico, `data_pedido`) é mais antiga que o limite. Calculado na hora por subconsulta (`sqlPedidoParado` em `servicos/pedidos.js`), usada no filtro `GET /pedidos?parado=true`, no campo `parado`, em `pedidos_parados` dos contadores e no aviso `pedido_parado` de `GET /painel/avisos`.
+
+### Caixa "O que precisa de atenção" (`GET /painel/avisos`)
+- Junta estoque baixo, pedidos parados, cadastros dos últimos 7 dias e pedidos de nova senha pendentes, cada um com a rota da tela do gestor que resolve. Só entram os que têm quantidade > 0; `total` é o número de avisos (igual a `avisos_total` dos contadores). Não há tabela: é calculado a cada chamada.
+
+### Datas de entrega (dias úteis)
+- `lib/feriados.js` calcula os feriados **nacionais**: fixos (1/1, 21/4, 1/5, 7/9, 12/10, 2/11, 15/11, 20/11, 25/12) e móveis a partir da Páscoa (Carnaval segunda e terça, Sexta-feira Santa, Corpus Christi). Estaduais e municipais não entram.
+- "Hoje" é a data de São Paulo (UTC−3). A primeira data é `prazo_minimo_dias_uteis` dias úteis **depois** de hoje (configuração, padrão 2, de 1 a 15); a lista vai até 90 dias corridos. `GET /pedidos/datas-entrega` devolve a lista e o `POST /pedidos` aceita só datas dela (campo opcional).
+
+### Catálogo: "Já comprei" e "Mais pedidos"
+- `ja_comprei=true` (só cliente) filtra com `id_produto IN (subconsulta dos itens dos pedidos não cancelados do cliente)`. `ordenar=mais_pedidos` (público) e `meus_mais_pedidos` (só cliente) ordenam por uma subconsulta correlacionada que soma `itens_pedido.quantidade` dos pedidos não cancelados, coberta pelo índice da migration 029; empate pelo nome. Funcionam com todos os filtros e com a paginação. Sem token: `401`; equipe: `403`.
+
+### Lista de separação
+- `GET /pedidos/lista-separacao?status=` soma por produto as quantidades dos pedidos nos status pedidos (padrão `Aguardando Separação`), em duas consultas SQL. Itens por categoria principal, subcategoria e nome; pedidos do mais antigo para o mais novo. Não marca visto. A folha de um pedido só usa `GET /pedidos/:id_pedido`.
 
 ### Categorias em dois níveis
 - `categorias.id_pai` (migration 022) liga a subcategoria à categoria principal. O índice único `(chave_pai, nome)`, em que `chave_pai` é uma coluna gerada (`IFNULL(id_pai, 0)`), garante nome único dentro do mesmo pai, inclusive entre as principais; a migration renomeia (`" (2)"`) nomes repetidos que já existissem. A profundidade máxima (2) é validada na API (`taxonomiaControlador`).
@@ -480,7 +570,7 @@ Como o servidor faz a chamada, a rota só pode alcançar a internet pública. O 
 
 `POST /api/v1/produtos/imagens/lote` (equipe, multipart): campo `arquivo` com um `.zip` e campo opcional `substituir` (`sim` ou `nao`, padrão `nao`). Cada foto vira a imagem de um produto, com a mesma substituição, auditoria e exclusão do upload anterior da troca individual (`servicos/imagemProduto.js`).
 
-- **Casamento:** o nome do arquivo, sem pasta, sem a extensão e sem espaços nas pontas, é o SKU do produto (sem diferenciar maiúsculas). O casamento é somente com o SKU gravado no banco; nenhum arquivo de seed é lido. Uma foto por produto: vale a primeira, na ordem do ZIP, que for uma imagem válida e dentro do limite; as demais do mesmo produto (outra extensão ou o mesmo nome em outra pasta) vão para `duplicadas`. Foto inválida ou grande demais não reserva o produto: vai para `formato_invalido` ou `grande_demais` e a próxima foto válida pode ser aplicada.
+- **Casamento:** o nome do arquivo, sem pasta, sem a extensão e sem espaços nas pontas, é o SKU do produto (sem diferenciar maiúsculas) **ou**, se nenhum SKU casar, o código de barras (8 a 14 dígitos). O casamento é somente com o que está gravado no banco; nenhum arquivo de seed é lido. Uma foto por produto: vale a primeira, na ordem do ZIP, que for uma imagem válida e dentro do limite; as demais do mesmo produto (outra extensão ou o mesmo nome em outra pasta) vão para `duplicadas`. Foto inválida ou grande demais não reserva o produto: vai para `formato_invalido` ou `grande_demais` e a próxima foto válida pode ser aplicada.
 - **Produtos que já têm imagem** (inclusive os caminhos locais `/img/...`) são ignorados e contados em `ignoradas_ja_tem_imagem`, a menos que `substituir=sim`.
 - **Segurança do ZIP:** o nome interno nunca é usado para gravar (os arquivos levam nome UUID); só o último trecho serve para casar. Ignora pastas, `__MACOSX/`, `.DS_Store` e arquivos ocultos. Confere a extensão (jpg, jpeg, png, webp, gif) e a assinatura do arquivo (`lib/imagem.js`).
 - **Limites:** ZIP de até 20 MB, 200 arquivos, 5 MB por imagem e 100 MB descompactados (proteção contra ZIP bomba, conferida pelos tamanhos declarados antes de gravar qualquer coisa e reforçada na descompactação). Passou disso: `422 ZIP_MUITO_GRANDE`, pedindo para dividir em mais de um ZIP.
@@ -593,8 +683,68 @@ Fecha o ciclo "cliente esqueceu a senha": **pedido registrado, aviso no painel e
 | `PEDIDO_SENHA_LIMITE_CNPJ` | `3` | Pedidos de nova senha por CNPJ informado por hora (inteiro maior que zero) |
 | `SITE_URL` | — | Endereço público do site (sem caminho, ex.: `https://www.mantiqueira.com.br`) para montar o link; sem ela vale a origem de quem chama |
 
+### Mensagem de credencial errada
+Todo login que falha responde `401 CREDENCIAIS_INVALIDAS` com "CNPJ ou senha incorretos.", também quando quem tentou é da equipe (e-mail): a mensagem não cita e-mail e é a mesma para conta inexistente, senha errada ou conta inativa.
+
 ### Limpeza
 O job `limpeza-eventos` (3h) também apaga, em lotes, os links expirados ou usados há mais de 7 dias (`limparRedefinicoesAntigas`, em `servicos/redefinicaoSenha.js`), marca como `expirado` os pedidos de nova senha pendentes há mais de 7 dias e apaga os pedidos resolvidos há mais de 30 dias (`pedidos_expirados` e `pedidos_removidos` no relatório). O `ultimo_resultado` do job traz `redefinicoes_senha.removidos`. Os links também caem junto com o usuário (`ON DELETE CASCADE`).
 
 ### Publicação
 A migration 024 cria `redefinicoes_senha`; a 025 criou a tabela dos pedidos do cliente e a **026** a evolui para `pedidos_redefinicao_senha` (status e um único pendente por cliente), preservando os pedidos que já existirem. Depois de publicar o código, rode `npm run migrar` na nuvem, na ordem e com o snapshot do RDS descritos em [Na nuvem](#na-nuvem) (a 026 depende da 025 e DDL não é transacional).
+
+---
+
+## 19. Avisos ao cliente: notificações e WhatsApp
+
+O aviso de mudança de status tem **duas camadas**:
+
+1. **Notificação no site (automática).** `notificar(pedido, transacao)` em `servicos/pedidos.js` chama `notificarStatusPedido` (`servicos/notificacoes.js`) **dentro da mesma transação** de `avancarStatus` e `cancelarPedido`: se a mudança falhar, não sobra notificação; se a gravação da notificação falhar, a mudança de status é desfeita. Cada mudança cria uma linha em `notificacoes_cliente` ("Seu pedido #123 está Em Separação."). Criar o pedido não notifica. O cliente lê e marca como lida em `/minha-conta/notificacoes`. Não há push, e-mail nem SMS.
+2. **WhatsApp (semiautomático).** `POST /pedidos/:id_pedido/avisar-cliente` monta a mensagem do status atual e o link `https://wa.me/55DDDNUMERO?text=...`; o front abre o link e a pessoa da equipe aperta enviar. Grava `pedidos.cliente_avisado_em` e `ultimo_status_avisado` e a auditoria `pedido.cliente_avisado`. `cliente_avisado` nas respostas é `ultimo_status_avisado = status` (mudou o status, volta a `false`). Telefone inválido: `422 TELEFONE_INVALIDO`.
+
+**Ponto de extensão para envio automático (futuro).** `servicos/notificacoes.js` tem o mapa `PROVEDORES`, escolhido por `WHATSAPP_PROVIDER` (hoje só `nenhum`, o padrão; nenhum provedor externo é chamado). Para ligar a API oficial do WhatsApp Business: (1) implemente um módulo com `enviar({ telefone, mensagem, pedido })` que devolve uma Promise; (2) registre-o em `PROVEDORES` e acrescente o nome em `PROVEDORES_WHATSAPP` de `config/ambiente.js`; (3) defina as credenciais por variável de ambiente (nunca no código). O envio roda **depois do commit** (`transacao.afterCommit`), e uma falha do provedor só vai para o log: nunca desfaz a mudança de status. A notificação no site continua existindo com qualquer provedor.
+
+---
+
+## 20. Decisões do projeto
+
+- **Valores financeiros fora do escopo.** Nenhuma resposta tem preço, total ou faturamento (pedidos, métricas, lista de separação, notificações). A negociação de valores acontece fora do site.
+- **Cadastro de cliente 100% automático, sem aprovação.** Com o CNPJ válido (e ativo na Receita, quando `VALIDAR_CNPJ_RECEITA=true`), a conta já compra. A equipe acompanha os novos cadastros pelo painel. Tudo o que o cliente faz fica registrado (auditoria, histórico do pedido e histórico do cliente).
+- **Carrinho, favoritos e pedido só com login.** O visitante navega no catálogo; carrinho (`/carrinho`) e favoritos (`/favoritos`) ficam no servidor, na conta do cliente.
+- **O cliente nunca vê a quantidade exata em estoque**, nem em mensagens de erro: só a disponibilidade e a faixa. Só a equipe vê quantidades.
+- **Aviso de status em duas camadas**: notificação no site automática + WhatsApp semiautomático; a API oficial do WhatsApp Business fica para o futuro ([seção 19](#19-avisos-ao-cliente-notificações-e-whatsapp)).
+- **A senha dos usuários de teste não fica no repositório**: o `seed:dev` usa `SEED_SENHA` ou gera uma senha aleatória, mostrada uma vez no terminal.
+
+---
+
+## 21. Importação completa (planilha + fotos, em etapas)
+
+Rotas em `/api/v1/importacoes` (só equipe; contrato em [API.md](API.md#21-importação-completa)). Código: `servicos/importacaoCompleta.js` (lote, etapas, desfazer, limpeza), `servicos/fotosImportacao.js` (fotos do ZIP) e o mesmo `servicos/importadorCatalogo.js` do fluxo antigo.
+
+**Etapas:** `POST /previa` (envia planilha + ZIP opcional) → **prévia** (nada do catálogo é gravado) → resolver pendências (mapas, abreviações, nome por linha) e `POST /:id/reanalisar` → `POST /:id/confirmar` (roda em segundo plano) → opcional `POST /:id/desfazer`.
+
+- **Prévia sem gravar:** a análise é a própria importação em modo simulação (transação desfeita no fim), então mostra exatamente o que a confirmação vai fazer. A única gravação da prévia são as **entradas pendentes** dos mapas (categorias do ERP e fabricantes novos), para a equipe poder mapeá-las antes de confirmar. Em `GET /:id`, as pendências já resolvidas somem na hora; `reanalisar` relê os arquivos guardados com os mapas e abreviações **atuais**.
+- **Nome por linha:** `PATCH /:id/linhas/:linha { nome }` guarda o nome escolhido em `opcoes.nomes`; ele vale na reanálise e na confirmação.
+- **Confirmação:** segura a mesma trava do MySQL das outras importações (`mantiqueira:importacao`); com outra rodando, `409 IMPORTACAO_EM_ANDAMENTO` e o lote continua em prévia. Responde `202` assim que o processamento começa. Etapa `produtos` (uma transação; antes do commit grava `importacoes_itens` com o estado anterior de cada produto criado ou alterado) e etapa `fotos` (uma por vez). `progresso` é atualizado no banco a cada 25 itens ou 500 ms. No fim, `concluida` (ou `falha` com `mensagem`), auditoria `importacao.confirmar` / `importacao.concluir` e os arquivos temporários são apagados.
+- **Desfazer:** só o **último** lote concluído e ainda não desfeito (e sem outra importação de planilha concluída depois dele); senão `409 NAO_PODE_DESFAZER` com o motivo. Restaura **só os campos de catálogo** (`sku`, `nome`, `nome_erp`, `descricao`, `destaques`, `imagem_url`, `id_categoria`, `id_marca`, `estoque_minimo`, `multiplo_venda`, `ativo`, `codigo_barras`, `categoria_erp`, `fabricante_erp`) dos produtos alterados; remove os produtos **criados** pelo lote (o que já tem pedido é só **desativado**, com aviso) e apaga as fotos gravadas pelo lote. **Nunca** altera quantidade em estoque nem pedidos. Auditoria `importacao.desfazer`.
+- **Fotos substituídas:** com `substituir_fotos=true`, a foto anterior (se era um upload) não é apagada na hora, para o desfazer poder voltar a ela; é apagada quando o lote deixa de ser o último (na conclusão do lote seguinte), se nenhum produto a usar.
+- **Arquivos temporários:** ficam em `UPLOADS_DIR/.importacoes_tmp/<id_importacao>/` (planilha e `fotos.zip`); o envio é recebido em disco em `.importacoes_tmp/.recebendo/`. A pasta começa com ponto: o `express.static` não a serve, e o backup/`uploads:mover` não a copiam. Prévia esquecida expira em 24 h (job `limpeza-importacoes`).
+
+**Limites:** planilha `.xlsx`/`.csv` até **10 MB** e 20.000 linhas; ZIP até **200 MB**, **5.000** arquivos de foto, 1 GB descompactado e 5 MB por imagem. Fotos JPG, PNG ou WEBP (extensão **e** assinatura conferidas); as mesmas proteções do envio em lote (ZIP bomba pelos tamanhos declarados, nomes internos nunca usados para gravar, `__MACOSX/` e ocultos ignorados). No Nginx, libere `client_max_body_size 215m` na rota da prévia ([Na nuvem](#na-nuvem)).
+
+**Fotos do ZIP:** o nome do arquivo (sem pasta e sem extensão, sem diferenciar maiúsculas) casa primeiro com o **SKU** e depois com o **código de barras**, incluindo os produtos novos e os códigos que a própria planilha traz. Uma foto por produto (a primeira válida; as outras contam em `duplicadas`). Com `substituir_fotos=false` (padrão), produto que já tem foto não muda (`ja_tem_foto`). Produto sem foto continua publicado: `imagem_url: null` e `sem_foto: true` em todas as respostas, e o front desenha a imagem padrão.
+
+**Redimensionamento:** o `sharp` **não** é dependência do projeto e não foi adicionado (é um pacote nativo pesado). As fotos são gravadas como vieram (até 5 MB cada). Melhoria futura: com `sharp`, reduzir para no máximo 1200 px e converter para WEBP antes de gravar.
+
+**Avisos do painel:** `produto_sem_foto`, `produto_sem_categoria`, `mapa_pendente` e `importacao_aguardando` entram em `GET /painel/avisos` (e em `avisos_total`) quando a quantidade é maior que zero.
+
+---
+
+## 22. Mapas do ERP (categorias, fabricantes e abreviações)
+
+Tabelas da migration 031, editáveis em `/api/v1/mapas` (equipe; contrato em [API.md](API.md#22-mapas-do-erp)). Toda alteração é auditada com `entidade = 'mapa_erp'`.
+
+- **Leitura com cache curto:** o importador (upload, jobs, seed e importação completa) e a geração do nome leem os mapas e o dicionário do banco por `servicos/mapasErp.js`, com cache de 30 s **invalidado a cada edição** pela API (a mudança vale na hora).
+- **Chave:** o nome do ERP normalizado (sem acento, minúsculas, espaços simples). Variantes de texto do ERP continuam separadas: "SABONETE LIQ." e "SABONETE LIQUIDO" são duas entradas.
+- **Pendentes:** categoria do ERP ou fabricante que aparece numa importação e não está no mapa vira entrada com `id_categoria`/`id_marca` nulo (`pendente: true`). Pendências nunca bloqueiam a importação.
+- **Carga inicial:** `seeds/mapa_categorias.csv` (colunas `categoria_erp;categoria;subcategoria`, caminho em `MAPA_CATEGORIAS`) e `config/abreviacoes.json` só são lidos pela migration 031 e por `npm run preparar` (ou `npm run mapas:carregar`). Editar esses arquivos depois **não muda nada** no sistema: use a tela de mapas.
+- **Abreviações:** `tipo` `expandir` (palavra inteira vira a `expansao`), `ambigua` (nunca expandida; aparece nas pendências de nome) ou `minuscula` (fica em minúsculas no meio do nome). A `palavra` é guardada em maiúsculas, sem espaços.

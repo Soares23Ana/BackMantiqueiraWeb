@@ -12,6 +12,12 @@ const Produto = sequelize.define('Produto', {
         allowNull: false,
         unique: true
     },
+    // EAN/GTIN (migration 030): só dígitos, único quando preenchido.
+    codigo_barras: {
+        type: DataTypes.STRING(14),
+        allowNull: true,
+        unique: true
+    },
     id_fornecedor: {
         type: DataTypes.INTEGER,
         allowNull: true
@@ -30,6 +36,22 @@ const Produto = sequelize.define('Produto', {
     },
     // Nome original do portfólio; o "nome" de exibição é gerado dele na importação (e pode ser editado à mão).
     nome_erp: {
+        type: DataTypes.STRING(255),
+        allowNull: true
+    },
+    // Nome de exibição editado à mão (pela tela, definido na prévia ou vindo da coluna "nome" da planilha): a
+    // reimportação nunca o troca pelo nome gerado do nome do ERP (migration 034).
+    nome_manual: {
+        type: DataTypes.BOOLEAN,
+        allowNull: false,
+        defaultValue: false
+    },
+    // Textos originais do portfólio, chave dos mapas do ERP (migration 030).
+    categoria_erp: {
+        type: DataTypes.STRING(255),
+        allowNull: true
+    },
+    fabricante_erp: {
         type: DataTypes.STRING(255),
         allowNull: true
     },

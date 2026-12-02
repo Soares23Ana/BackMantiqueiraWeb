@@ -20,6 +20,9 @@ const ARQUIVO_PADRAO = path.join(__dirname, '..', 'seeds', 'catalogo_inicial.csv
  */
 async function semearCatalogo({ arquivo = ARQUIVO_PADRAO, simular = false, desativarAusentes = false } = {}) {
     const { importarCatalogo } = require('../servicos/importadorCatalogo');
+    // O catálogo de demonstração usa nomes do portfólio: garante o dicionário de abreviações no banco (carga inicial).
+    const { carregarAbreviacoesIniciais } = require('../servicos/mapasErp');
+    await carregarAbreviacoesIniciais(JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'config', 'abreviacoes.json'), 'utf8')));
     return importarCatalogo(fs.readFileSync(arquivo), {
         simular,
         desativarAusentes,

@@ -13,24 +13,16 @@ let sequelize;
 let equipe;
 let Produto;
 let Marca;
-let pastaMapa;
-let mapaOriginal;
-
 before(async () => {
-    // Mapa de categorias pequeno (fixture): a coluna "CATEGORIA - Cad. ERP" do portfólio passa por ele.
-    pastaMapa = fs.mkdtempSync(path.join(os.tmpdir(), 'mantiqueira-mapa-'));
-    mapaOriginal = config.importacao.mapaCategorias;
-    config.importacao.mapaCategorias = path.join(pastaMapa, 'mapa_categorias.csv');
-    fs.writeFileSync(config.importacao.mapaCategorias,
-        'categoria_erp;categoria;subcategoria\nHIGIENE PESSOAL;Higiene e Beleza;Sabonetes\nCABELOS;Higiene e Beleza;Cabelos\nUNHAS;Maquiagem;\n');
     ({ app, sequelize } = await prepararApp());
     ({ Produto, Marca } = require('../models'));
+    // Mapa de categorias pequeno (fixture) carregado no banco: a coluna "CATEGORIA - Cad. ERP" do portfólio passa por ele.
+    await require('../servicos/mapasErp').carregarMapaCategoriasCsv(
+        'categoria_erp;categoria;subcategoria\nHIGIENE PESSOAL;Higiene e Beleza;Sabonetes\nCABELOS;Higiene e Beleza;Cabelos\nUNHAS;Maquiagem;\n');
     equipe = await criarUsuario('equipe');
 });
 
 after(async () => {
-    config.importacao.mapaCategorias = mapaOriginal;
-    fs.rmSync(pastaMapa, { recursive: true, force: true });
     await sequelize.close();
 });
 
@@ -40,12 +32,12 @@ after(async () => {
 // barras são NÚMEROS no Excel; há uma linha vazia no meio e uma no começo (o cabeçalho é a primeira linha preenchida).
 const CABECALHO_PORTFOLIO = ['CÓDIGO', 'PRODUTO', 'FABRICANTE', 'CÓDIGO DE BARRAS', 'CATEGORIA - Cad. ERP'];
 const LINHAS_PORTFOLIO = [
-    [1391, 'SAB. PHEBO 90G*', 'PHEBO', 7891234567890, 'HIGIENE PESSOAL'],
-    [1392, 'SH PANTENE RESTAURACAO 400ML', 'PROCTER', 7891234567891, 'CABELOS'],
-    [1393, 'ESM. ED. LIMITADA RISQUE 8ML', 'RISQUE', 7891234567892, 'UNHAS'],
+    [1391, 'SAB. PHEBO 90G*', 'PHEBO', 7891234567819, 'HIGIENE PESSOAL'],
+    [1392, 'SH PANTENE RESTAURACAO 400ML', 'PROCTER', 7891234567826, 'CABELOS'],
+    [1393, 'ESM. ED. LIMITADA RISQUE 8ML', 'RISQUE', 7891234567833, 'UNHAS'],
     null,
-    [1394, 'LOC.HID. NIVEA DE PROTECAO 200 ML', 'NIVEA', 7891234567893, 'HIGIENE PESSOAL'],
-    [1395, 'DES. REXONA AP. 150ML C/8', 'REXONA', 7891234567894, 'HIGIENE PESSOAL']
+    [1394, 'LOC.HID. NIVEA DE PROTECAO 200 ML', 'NIVEA', 7891234567840, 'HIGIENE PESSOAL'],
+    [1395, 'DES. REXONA AP. 150ML C/8', 'REXONA', 7891234567857, 'HIGIENE PESSOAL']
 ];
 
 async function xlsxDoPortfolio(linhas = LINHAS_PORTFOLIO) {
@@ -134,7 +126,7 @@ describe('nome de exibição (lib/nomeProduto)', () => {
     test('expande o dicionário, capitaliza com preposições em minúsculas, mantém unidades e remove o "*"', () => {
         assert.equal(gerarNomeExibicao('SAB.LIQ. PHEBO 250ML*').nome, 'Sabonete Líquido Phebo 250ML');
         assert.equal(gerarNomeExibicao('LOC.HID. NIVEA DE PROTECAO 200 ML').nome, 'Loção Hidratante Nivea de Protecao 200 ML');
-        assert.equal(gerarNomeExibicao('AP.BAR. GILLETTE C/8').nome, 'Aparelho de Barbear Gillette C/8');
+        assert.equal(gerarNomeExibicao('AP.BAR. GILLETTE C/8').nome, 'Aparelho de Barbear Gillette 8 unidades');
         assert.equal(gerarNomeExibicao('DEO. REXONA').nome, 'Desodorante Rexona');
         assert.equal(gerarNomeExibicao('ANTI-SEP. BUCAL LISTERINE').nome, 'Antisséptico Bucal Listerine');
         assert.equal(gerarNomeExibicao('COND. DOVE E SH DOVE').nome, 'Condicionador Dove e Shampoo Dove');
@@ -142,10 +134,38 @@ describe('nome de exibição (lib/nomeProduto)', () => {
         assert.equal(gerarNomeExibicao('TINT. ESM. LOC. X').nome, 'Tintura Esmalte Loção X');
     });
 
-    test('não expande as ambíguas nem abreviações desconhecidas: devolve em pendentes', () => {
+    test('não expande as ambíguas nem abreviações desconhecidas: mantém a palavra e devolve em pendentes', () => {
         const resultado = gerarNomeExibicao('ESM. ED. RP. P. PRES. CHUP. AP. FRESC. SUAVE');
-        assert.equal(resultado.nome, 'Esmalte Ed. Rp. P. Pres. Chup. Ap. Fresc. Suave');
-        assert.deepEqual(resultado.pendentes, ['ED.', 'RP.', 'P.', 'PRES.', 'CHUP.', 'AP.', 'FRESC.']);
+        assert.equal(resultado.nome, 'Esmalte Escova Dental Roupa Íntima P. Preservativo Chupeta Ap. Fresc. Suave');
+        assert.deepEqual(resultado.pendentes, ['P.', 'AP.', 'FRESC.']);
+        // Desconhecida colada a outra palavra: separa com espaço e a pendência é só a abreviação.
+        assert.deepEqual(gerarNomeExibicao('XPTO.GRANADO 90G'), { nome: 'Xpto. Granado 90G', pendentes: ['XPTO.'] });
+        // Desconhecida com "/" seguida de letras: a pendência é o par (é o que a equipe cadastra).
+        assert.deepEqual(gerarNomeExibicao('ABS. X/Y C/8'), { nome: 'Absorvente X/Y 8 unidades', pendentes: ['X/Y'] });
+    });
+
+    test('divide também por ".", "/" e "-": abreviação colada expande (ABS.INTIMUS, C/A, SAB.LIQ.GRANADO)', () => {
+        const nome = (texto) => gerarNomeExibicao(texto).nome;
+        assert.equal(nome('ABS.INTIMUS NOT.SUAVE C/A C/08'), 'Absorvente Intimus Noturno Suave com Abas 8 unidades');
+        assert.equal(nome('SAB.LIQ.GRANADO BEBE 250ML LAVANDA'), 'Sabonete Líquido Granado Bebe 250ML Lavanda');
+        assert.equal(nome('PROT.INTIMUS DAYS S/P C/15'), 'Protetor Intimus Days sem Perfume 15 unidades');
+        assert.equal(nome('FR.HUGGIES TRI.PROT. JUMBO XXG C/22'), 'Fralda Huggies Tripla Proteção Jumbo XXG 22 unidades');
+        assert.equal(nome('RP.PLENITUD CLASSIC P/M C/32 EMB.ECON.'), 'Roupa Íntima Plenitud Classic P/M 32 unidades Embalagem Econômica');
+        assert.equal(nome('PRES. JONTEX LUBR. PELE COM PELE C/1'), 'Preservativo Jontex Lubrificante Pele com Pele 1 unidade');
+        assert.equal(nome('ESM.RISQUE 8ML CREM. BASE SEDA C/6'), 'Esmalte Risque 8ML Cremoso Base Seda 6 unidades');
+        assert.equal(nome('DES.ADIDAS AERO 150ML MASC. INVISIBLE'), 'Desodorante Adidas Aero 150ML Masculino Invisible');
+        assert.equal(nome('FR.HUGGIES SUP.CARE ROUP. JUMBO G C/18'), 'Fralda Huggies Supreme Care Roupinha Jumbo G 18 unidades');
+        // Chave com espaço e a maior chave vence ("ED. LIMITADA" e não "ED.").
+        assert.equal(nome('GEL D.BITUFO 90G'), 'Gel Dental Bitufo 90G');
+        assert.equal(nome('ESM. ED. LIMITADA RISQUE 8ML'), 'Esmalte Edição Limitada Risque 8ML');
+        assert.equal(nome('ED.POWERDENT KIDS'), 'Escova Dental Powerdent Kids');
+        // "/" entre palavras inteiras e números com "." ou "/" ficam como vieram; hífen entre letras também.
+        assert.equal(nome('COPO AVENT 300ML ROXO/AZUL'), 'Copo Avent 300ML Roxo/Azul');
+        assert.equal(nome('KIT MAMADEIRA AVENT 125/260ML ANTI.COLIC 3.0'), 'Kit Mamadeira Avent 125/260ML Anticólica 3.0');
+        assert.equal(nome('DES.GIOVANNA BABY ROLL-ON 50ML'), 'Desodorante Giovanna Baby Roll-On 50ML');
+        assert.equal(nome('SAB.LIQ.BARUEL BABY 210ML C/ GLICERINA'), 'Sabonete Líquido Baruel Baby 210ML com Glicerina');
+        // Palavra solta igual a uma abreviação sem o ponto não expande ("SEM" não é "SEM." = Semente).
+        assert.equal(nome('DES. SEM PERFUME'), 'Desodorante sem Perfume');
     });
 });
 
@@ -166,19 +186,22 @@ describe('importação da planilha do portfólio (.xlsx e CSV equivalente)', () 
         const resposta = await enviar(await xlsxDoPortfolio(), 'portfolio.xlsx').expect(200);
         const relatorio = resposta.body.relatorio;
         relatorioXlsx = relatorio;
-        // Categorias: Higiene e Beleza, Sabonetes, Cabelos e Maquiagem (as subcategorias contam como criadas).
-        assert.deepEqual([relatorio.linhas, relatorio.criados, relatorio.com_erro, relatorio.marcas_criadas, relatorio.categorias_criadas], [5, 5, 0, 5, 4]);
-        assert.deepEqual(relatorio.colunas_ignoradas, ['CÓDIGO DE BARRAS']);
+        // As categorias do mapa já foram criadas na carga do mapa: a importação não cria nenhuma.
+        assert.deepEqual([relatorio.linhas, relatorio.criados, relatorio.com_erro, relatorio.marcas_criadas, relatorio.categorias_criadas], [5, 5, 0, 5, 0]);
+        // CÓDIGO DE BARRAS agora é reconhecido (codigo_barras) e FABRICANTE fica guardado em fabricante_erp.
+        assert.deepEqual(relatorio.colunas_ignoradas, []);
+        assert.equal((await Produto.findOne({ where: { sku: '1391' } })).codigo_barras, '7891234567819');
+        assert.equal((await Produto.findOne({ where: { sku: '1391' } })).fabricante_erp, 'PHEBO');
         assert.deepEqual(relatorio.categorias_sem_mapa, []);
-        assert.deepEqual(relatorio.abreviacoes_pendentes.map((p) => [p.abreviacao, p.ocorrencias]), [['AP.', 1], ['ED.', 1]]);
-        assert.match(relatorio.avisos.join(' '), /CÓDIGO DE BARRAS/);
+        // "AP." continua ambígua (aparelho ou antitranspirante); "ED. LIMITADA" agora expande.
+        assert.deepEqual(relatorio.abreviacoes_pendentes.map((p) => [p.abreviacao, p.ocorrencias]), [['AP.', 1]]);
 
         assert.equal(await nomeDe('1391'), 'Sabonete Phebo 90G');
         assert.equal((await Produto.findOne({ where: { sku: '1391' } })).nome_erp, 'SAB. PHEBO 90G*');
         assert.equal(await nomeDe('1392'), 'Shampoo Pantene Restauracao 400ML');
-        assert.equal(await nomeDe('1393'), 'Esmalte Ed. Limitada Risque 8ML');
+        assert.equal(await nomeDe('1393'), 'Esmalte Edição Limitada Risque 8ML');
         assert.equal(await nomeDe('1394'), 'Loção Hidratante Nivea de Protecao 200 ML');
-        assert.equal(await nomeDe('1395'), 'Desodorante Rexona Ap. 150ML C/8');
+        assert.equal(await nomeDe('1395'), 'Desodorante Rexona Ap. 150ML 8 unidades');
         const marca = await Marca.findOne({ where: { nome: 'PHEBO' } });
         assert.equal((await Produto.findOne({ where: { sku: '1391' } })).id_marca, marca.id_marca);
         // O log registra a importação do arquivo .xlsx.
@@ -240,14 +263,18 @@ describe('importação da planilha do portfólio (.xlsx e CSV equivalente)', () 
 });
 
 describe('nome editado à mão x nome gerado', () => {
-    test('só troca o nome se ele ainda for igual ao gerado do nome_erp anterior', async () => {
+    test('nome editado à mão (pela tela) nunca é trocado pelo gerado; o gerado acompanha o portfólio', async () => {
         const importar = async (...linhas) => enviar(await xlsxDoPortfolio(linhas), 'portfolio.xlsx').expect(200);
-        await importar([5001, 'SAB. LUX 85G', 'LUX', 1, 'HIGIENE'], [5002, 'SAB. DOVE 90G', 'DOVE', 2, 'HIGIENE']);
+        await importar([5001, 'SAB. LUX 85G', 'LUX', 7891234567871, 'HIGIENE'], [5002, 'SAB. DOVE 90G', 'DOVE', 7891234567888, 'HIGIENE']);
         assert.equal(await nomeDe('5001'), 'Sabonete Lux 85G');
-        // A equipe edita o nome do 5002 à mão.
-        await Produto.update({ nome: 'Sabonete Dove Branco Original' }, { where: { sku: '5002' } });
+        assert.equal((await Produto.findOne({ where: { sku: '5001' } })).nome_manual, false);
+        // A equipe edita o nome do 5002 à mão, pela tela.
+        const { id_produto: id5002 } = await Produto.findOne({ where: { sku: '5002' } });
+        await request(app).patch('/api/v1/produtos/' + id5002).set('Authorization', equipe.auth)
+            .send({ nome: 'Sabonete Dove Branco Original' }).expect(200);
+        assert.equal((await Produto.findOne({ where: { sku: '5002' } })).nome_manual, true);
         // O portfólio muda o texto dos dois.
-        const resposta = await importar([5001, 'SAB. LUX 85G NOVO*', 'LUX', 1, 'HIGIENE'], [5002, 'SAB. DOVE 100G', 'DOVE', 2, 'HIGIENE']);
+        const resposta = await importar([5001, 'SAB. LUX 85G NOVO*', 'LUX', 7891234567871, 'HIGIENE'], [5002, 'SAB. DOVE 100G', 'DOVE', 7891234567888, 'HIGIENE']);
         assert.equal(resposta.body.relatorio.atualizados, 2);
         assert.equal(await nomeDe('5001'), 'Sabonete Lux 85G Novo');
         assert.equal(await nomeDe('5002'), 'Sabonete Dove Branco Original');
@@ -255,9 +282,20 @@ describe('nome editado à mão x nome gerado', () => {
         assert.equal((await Produto.findOne({ where: { sku: '5002' } })).nome_erp, 'SAB. DOVE 100G');
     });
 
+    test('dicionário novo: reimportar a mesma planilha corrige o nome gerado antes (não editado à mão)', async () => {
+        // Nome gravado por um gerador/dicionário anterior, nunca editado à mão.
+        await Produto.create({ sku: '5003', nome: 'Abs.intimus Not. C/8', nome_erp: 'ABS.INTIMUS NOT. C/8' });
+        await enviar(await xlsxDoPortfolio([[5003, 'ABS.INTIMUS NOT. C/8', 'KIMBERLY', 7891234567895, 'HIGIENE']]), 'portfolio.xlsx').expect(200);
+        assert.equal(await nomeDe('5003'), 'Absorvente Intimus Noturno 8 unidades');
+    });
+
     test('planilha com a própria coluna "nome" não é alterada pela geração', async () => {
         const csv = 'sku;nome;produto\nNOME-1;Nome Exato Da Planilha;SAB. LUX';
         await enviar(Buffer.from(csv), 'com-nome.csv').expect(200);
+        assert.equal(await nomeDe('NOME-1'), 'Nome Exato Da Planilha');
+        assert.equal((await Produto.findOne({ where: { sku: 'NOME-1' } })).nome_manual, true);
+        // Reimportar só com o nome do ERP não troca o nome escolhido na planilha.
+        await enviar(Buffer.from('codigo;produto\nNOME-1;SAB. LUX'), 'so-erp.csv').expect(200);
         assert.equal(await nomeDe('NOME-1'), 'Nome Exato Da Planilha');
         assert.equal((await Produto.findOne({ where: { sku: 'NOME-1' } })).nome_erp, 'SAB. LUX');
     });
@@ -386,7 +424,7 @@ describe('jobs de pasta com .xlsx', () => {
     test('catalogo*.xlsx (incremental) e carga_completa*.xlsx também são lidos', async () => {
         const { processarPasta } = require('../servicos/sincronizacao');
         const incremental = path.join(entrada(), 'catalogo_1000.xlsx');
-        fs.writeFileSync(incremental, await xlsxDoPortfolio([[7001, 'SAB. NOVO JOB 90G', 'JOB', 9, 'HIGIENE']]));
+        fs.writeFileSync(incremental, await xlsxDoPortfolio([[7001, 'SAB. NOVO JOB 90G', 'JOB', 7891234567864, 'HIGIENE']]));
         envelhecer(incremental);
         const [resultado] = await processarPasta('catalogo', base);
         assert.equal(resultado.status, 'sucesso');

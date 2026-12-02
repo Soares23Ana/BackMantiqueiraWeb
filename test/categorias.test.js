@@ -224,8 +224,9 @@ describe('importação com categoria e subcategoria', () => {
         assert.deepEqual(slugs, ['diversos', 'mercearia-diversos']);
     });
 
-    test('"CATEGORIA - Cad. ERP" passa pelo mapa; sem mapa o produto entra sem categoria e nada é criado', async () => {
-        const mapa = 'categoria_erp;categoria;subcategoria\nSABONETE LIQUIDO;Higiene e Beleza;Sabonetes\nBISCOITO DOCE;Mercearia;\nBISCOITO SALGADO;;\n';
+    test('"CATEGORIA - Cad. ERP" passa pelo mapa do banco; sem mapa o produto entra sem categoria e nada é criado', async () => {
+        const { carregarMapaCategoriasCsv } = require('../servicos/mapasErp');
+        await carregarMapaCategoriasCsv('categoria_erp;categoria;subcategoria\nSABONETE LIQUIDO;Higiene e Beleza;Sabonetes\nBISCOITO DOCE;Mercearia;\nBISCOITO SALGADO;;\n');
         const antes = await Categoria.count();
         const relatorio = await importar([
             'CÓDIGO;PRODUTO;CATEGORIA - Cad. ERP',
@@ -234,7 +235,7 @@ describe('importação com categoria e subcategoria', () => {
             '9003;PRODUTO TRES;ÁREA DESCONHECIDA',
             '9004;PRODUTO QUATRO;ÁREA DESCONHECIDA',
             '9005;PRODUTO CINCO;BISCOITO SALGADO'
-        ].join('\n'), { mapaCategoriasOrigem: mapa });
+        ].join('\n'));
         assert.equal(relatorio.com_erro, 0);
         assert.deepEqual(relatorio.categorias_sem_mapa, [
             { categoria_erp: 'ÁREA DESCONHECIDA', ocorrencias: 2 },
@@ -243,44 +244,40 @@ describe('importação com categoria e subcategoria', () => {
         assert.equal(await Categoria.count(), antes, 'nenhuma categoria nova');
         const idDe = async (sku) => (await Produto.findOne({ where: { sku } })).id_categoria;
         assert.equal(await idDe('9001'), c.sabonetes);
-        assert.equal(await idDe('9002'), (await Categoria.findOne({ where: { nome: 'Mercearia' } })).id_categoria);
+        assert.equal(await idDe('9002'), (await Categoria.findOne({ where: { nome: 'Mercearia', id_pai: null } })).id_categoria);
         assert.equal(await idDe('9003'), null);
         assert.equal(await idDe('9005'), null);
         assert.equal((await Produto.findOne({ where: { sku: '9001' } })).nome, 'Sabonete Líquido Um');
+        assert.equal((await Produto.findOne({ where: { sku: '9003' } })).categoria_erp, 'ÁREA DESCONHECIDA');
     });
 
     test('produto existente sem mapa mantém a categoria que já tinha', async () => {
         const antes = await Produto.findOne({ where: { sku: '9001' } });
-        const relatorio = await importar('codigo;produto;categoria - cad. erp\n9001;SAB.LIQ. UM;SEM MAPA ALGUM', { mapaCategoriasOrigem: 'categoria_erp;categoria;subcategoria\n' });
+        const relatorio = await importar('codigo;produto;categoria - cad. erp\n9001;SAB.LIQ. UM;SEM MAPA ALGUM');
         assert.deepEqual(relatorio.categorias_sem_mapa, [{ categoria_erp: 'SEM MAPA ALGUM', ocorrencias: 1 }]);
         assert.equal((await Produto.findByPk(antes.id_produto)).id_categoria, antes.id_categoria);
     });
 
-    test('arquivo de mapa ausente: tudo sem mapa, com aviso', async () => {
-        const original = config.importacao.mapaCategorias;
-        config.importacao.mapaCategorias = path.join(os.tmpdir(), 'mapa-que-nao-existe.csv');
-        try {
-            const relatorio = await importar('codigo;produto;categoria - cad. erp\n9010;PRODUTO X;QUALQUER');
-            assert.equal(relatorio.categorias_sem_mapa.length, 1);
-            assert.match(relatorio.avisos.join(' '), /Mapa de categorias não encontrado/);
-        } finally {
-            config.importacao.mapaCategorias = original;
-        }
+    test('categoria do ERP sem mapa vira entrada PENDENTE do mapa (também na simulação)', async () => {
+        const { MapaCategoriaErp } = require('../models');
+        const relatorio = await importar('codigo;produto;categoria - cad. erp\n9010;PRODUTO X;QUALQUER COISA NOVA', { simular: true });
+        assert.equal(await Produto.count({ where: { sku: '9010' } }), 0, 'a simulação não grava o produto');
+        const pendente = await MapaCategoriaErp.findOne({ where: { nome_normalizado: 'qualquer coisa nova' } });
+        assert.ok(pendente);
+        assert.equal(pendente.id_categoria, null);
+        assert.deepEqual(relatorio.pendencias_mapa.categorias, [{ id: pendente.id, nome_erp: 'QUALQUER COISA NOVA', quantidade_produtos: 1 }]);
     });
 
-    test('o mapa é lido do arquivo configurado (seeds/mapa_categorias.csv por padrão)', async () => {
-        const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'mantiqueira-mapa-teste-'));
-        const original = config.importacao.mapaCategorias;
-        config.importacao.mapaCategorias = path.join(pasta, 'mapa.csv');
-        fs.writeFileSync(config.importacao.mapaCategorias, 'categoria_erp;categoria;subcategoria\nDOCES;Mercearia;Doces\n');
-        try {
-            const relatorio = await importar('codigo;produto;categoria - cad. erp\n9020;BOMBOM X;doces');
-            assert.deepEqual(relatorio.categorias_sem_mapa, []);
-            const doces = await Categoria.findOne({ where: { nome: 'Doces' } });
-            assert.equal((await Produto.findOne({ where: { sku: '9020' } })).id_categoria, doces.id_categoria);
-        } finally {
-            config.importacao.mapaCategorias = original;
-            fs.rmSync(pasta, { recursive: true, force: true });
-        }
+    test('o mapa é lido do banco: mapear a entrada vale na importação seguinte (cache invalidado)', async () => {
+        const { MapaCategoriaErp } = require('../models');
+        const { invalidarMapas } = require('../servicos/mapasErp');
+        const doces = await Categoria.create({ nome: 'Bombons', slug: 'bombons-mapa', id_pai: (await Categoria.findOne({ where: { nome: 'Mercearia', id_pai: null } })).id_categoria });
+        await importar('codigo;produto;categoria - cad. erp\n9020;BOMBOM X;doces');
+        assert.equal((await Produto.findOne({ where: { sku: '9020' } })).id_categoria, null);
+        await MapaCategoriaErp.update({ id_categoria: doces.id_pai, id_subcategoria: doces.id_categoria }, { where: { nome_normalizado: 'doces' } });
+        invalidarMapas();
+        const relatorio = await importar('codigo;produto;categoria - cad. erp\n9021;BOMBOM Y;DOCES');
+        assert.deepEqual(relatorio.categorias_sem_mapa, []);
+        assert.equal((await Produto.findOne({ where: { sku: '9021' } })).id_categoria, doces.id_categoria);
     });
 });

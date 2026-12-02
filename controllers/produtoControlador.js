@@ -15,11 +15,13 @@ const { registrarEvento } = require('../servicos/eventos');
 const { registrarAuditoria, instantaneo } = require('../servicos/auditoria');
 
 const DISPONIBILIDADES = ['disponivel', 'ultimas_unidades', 'indisponivel', 'em_estoque'];
-const ORDENACOES_PUBLICAS = ['relevancia', 'nome', 'nome_desc', 'recentes'];
+const ORDENACOES_PUBLICAS = ['relevancia', 'nome', 'nome_desc', 'recentes', 'mais_pedidos'];
+// Só cliente logado: ordena pelas unidades que ele mesmo já pediu.
+const ORDENACOES_CLIENTE = [...ORDENACOES_PUBLICAS, 'meus_mais_pedidos'];
 const ORDENACOES_EQUIPE = [...ORDENACOES_PUBLICAS, 'estoque', 'estoque_desc'];
 
 // Campos do produto que vão para a auditoria (sem preço).
-const CAMPOS_AUDITORIA = ['sku', 'nome', 'descricao', 'destaques', 'imagem_url', 'id_categoria', 'id_marca', 'id_fornecedor',
+const CAMPOS_AUDITORIA = ['sku', 'codigo_barras', 'nome', 'descricao', 'destaques', 'imagem_url', 'id_categoria', 'id_marca', 'id_fornecedor',
     'estoque_minimo', 'multiplo_venda', 'ativo'];
 
 // O produto aponta para a subcategoria quando houver, senão para a categoria; o "pai" resolve o nível principal.
@@ -54,10 +56,13 @@ function apresentarProduto(produto, usuario, limiteFaixa) {
     const dados = {
         id_produto: produto.id_produto,
         sku: produto.sku,
+        codigo_barras: produto.codigo_barras || null,
         nome: produto.nome,
         descricao: produto.descricao,
         destaques: produto.destaques || [],
-        imagem_url: produto.imagem_url,
+        // Sem foto: imagem_url null e sem_foto true; o front desenha a imagem padrão.
+        imagem_url: produto.imagem_url || null,
+        sem_foto: !produto.imagem_url,
         ...separarCategorias(produto.categoria),
         marca: produto.marca
             ? { id_marca: produto.marca.id_marca, nome: produto.marca.nome, slug: produto.marca.slug }
@@ -70,6 +75,8 @@ function apresentarProduto(produto, usuario, limiteFaixa) {
         Object.assign(dados, {
             estoque: produto.quantidade_estoque,
             nome_erp: produto.nome_erp,
+            categoria_erp: produto.categoria_erp || null,
+            fabricante_erp: produto.fabricante_erp || null,
             preco: produto.preco === null ? null : Number(produto.preco),
             estoque_minimo: produto.estoque_minimo,
             ativo: produto.ativo,
@@ -104,6 +111,12 @@ function lerBusca(query) {
     return typeof valor === 'string' ? valor.trim() : '';
 }
 
+// "Já comprei" e "meus mais pedidos" são do cliente logado: sem login (ou token inválido) 401; equipe 403.
+function exigirClienteLogado(usuario, mensagem) {
+    if (!usuario) throw new ErroApi(401, 'NAO_AUTENTICADO', mensagem);
+    if (usuario.tipo !== 'cliente') throw new ErroApi(403, 'ACESSO_NEGADO', 'Acesso negado.');
+}
+
 function lerFiltros(query, usuario) {
     const busca = lerBusca(query);
     if (busca.length > 100) {
@@ -113,14 +126,32 @@ function lerFiltros(query, usuario) {
     if (disponibilidadeFiltro && !DISPONIBILIDADES.includes(disponibilidadeFiltro)) {
         throw new ErroApi(400, 'FILTRO_INVALIDO', `disponibilidade deve ser: ${DISPONIBILIDADES.join(', ')}.`);
     }
-    const ordenacoes = ehEquipe(usuario) ? ORDENACOES_EQUIPE : ORDENACOES_PUBLICAS;
+    if (query.ja_comprei !== undefined && !['true', 'false'].includes(query.ja_comprei)) {
+        throw new ErroApi(400, 'FILTRO_INVALIDO', 'Use ja_comprei=true ou ja_comprei=false.');
+    }
+    const jaComprei = query.ja_comprei === 'true';
+    if (jaComprei) exigirClienteLogado(usuario, 'Entre com a sua conta para ver os produtos que você já comprou.');
+    if (query.ordenar === 'meus_mais_pedidos') {
+        exigirClienteLogado(usuario, 'Entre com a sua conta para ordenar pelos produtos que você mais pede.');
+    }
+    let ordenacoes = ORDENACOES_PUBLICAS;
+    if (ehEquipe(usuario)) ordenacoes = ORDENACOES_EQUIPE;
+    else if (usuario && usuario.tipo === 'cliente') ordenacoes = ORDENACOES_CLIENTE;
     const termos = termosDeBusca(busca);
     const ordenar = query.ordenar || (termos.length > 0 ? 'relevancia' : 'nome');
     if (!ordenacoes.includes(ordenar)) {
         throw new ErroApi(400, 'FILTRO_INVALIDO', `ordenar deve ser: ${ordenacoes.join(', ')}.`);
     }
-    // Apenas a equipe pode listar produtos desativados.
+    // Apenas a equipe pode listar produtos desativados e usar os filtros de atenção (sem foto, sem categoria);
+    // para os demais perfis esses parâmetros são ignorados.
     const incluirInativos = ehEquipe(usuario) && query.incluir_inativos === 'true';
+    for (const campo of ['sem_foto', 'sem_categoria']) {
+        if (ehEquipe(usuario) && query[campo] !== undefined && !['true', 'false'].includes(query[campo])) {
+            throw new ErroApi(400, 'FILTRO_INVALIDO', `Use ${campo}=true ou ${campo}=false.`);
+        }
+    }
+    const semFoto = ehEquipe(usuario) && query.sem_foto === 'true';
+    const semCategoria = ehEquipe(usuario) && query.sem_categoria === 'true';
     return {
         termos,
         categorias: listaDoParametro(query.categoria),
@@ -129,8 +160,24 @@ function lerFiltros(query, usuario) {
         campanha: lerCampanha(query.campanha),
         disponibilidade: disponibilidadeFiltro,
         ordenar,
-        incluirInativos
+        incluirInativos,
+        semFoto,
+        semCategoria,
+        // Cliente dos filtros "ja_comprei" e "meus_mais_pedidos" (sempre o do token, nunca da query).
+        idCliente: usuario && usuario.tipo === 'cliente' ? Number(usuario.id) : null,
+        jaComprei
     };
+}
+
+/**
+ * Unidades pedidas do produto da linha atual, em pedidos não cancelados (de um cliente, se informado).
+ * Subconsulta de agregação por produto: usa o índice idx_itens_pedido_produto (id_produto, id_pedido, quantidade),
+ * migration 029, e a chave primária de pedidos. Entra só no ORDER BY, então a paginação continua no banco.
+ */
+function sqlUnidadesPedidas(idCliente = null) {
+    const filtroCliente = idCliente ? ` AND p.id_cliente = ${sequelize.escape(idCliente)}` : '';
+    return `(SELECT COALESCE(SUM(i.quantidade), 0) FROM itens_pedido i JOIN pedidos p ON p.id_pedido = i.id_pedido
+        WHERE i.id_produto = ${COL('id_produto')} AND p.status <> 'Cancelado'${filtroCliente})`;
 }
 
 const COL = (coluna) => `\`Produto\`.\`${coluna}\``;
@@ -182,7 +229,10 @@ function montarWhere(filtros, ignorar = null) {
         condicoes.push({
             [Op.or]: [
                 { nome: { [Op.like]: padrao } },
+                // Nome original do ERP ("ABS.INTIMUS"): acha pelo termo do portfólio mesmo depois do nome gerado.
+                { nome_erp: { [Op.like]: padrao } },
                 { sku: { [Op.like]: padrao } },
+                { codigo_barras: { [Op.like]: padrao } },
                 { descricao: { [Op.like]: padrao } },
                 { '$marca.nome$': { [Op.like]: padrao } },
                 { '$categoria.nome$': { [Op.like]: padrao } },
@@ -190,6 +240,8 @@ function montarWhere(filtros, ignorar = null) {
             ]
         });
     }
+    if (filtros.semFoto) condicoes.push({ [Op.or]: [{ imagem_url: null }, { imagem_url: '' }] });
+    if (filtros.semCategoria) condicoes.push({ id_categoria: null });
     if (filtros.categorias.length && ignorar !== 'categoria') {
         condicoes.push(condicaoCategorias(filtros.categorias));
     }
@@ -208,6 +260,12 @@ function montarWhere(filtros, ignorar = null) {
     }
     if (filtros.disponibilidade && ignorar !== 'disponibilidade') {
         condicoes.push(sequelize.literal(CONDICOES_DISPONIBILIDADE[filtros.disponibilidade]));
+    }
+    if (filtros.jaComprei && filtros.idCliente) {
+        // Produtos presentes em pedidos não cancelados do cliente (idx_pedidos_cliente_data + chave de itens_pedido).
+        condicoes.push(sequelize.literal(`${COL('id_produto')} IN (
+            SELECT i.id_produto FROM itens_pedido i JOIN pedidos p ON p.id_pedido = i.id_pedido
+            WHERE p.id_cliente = ${sequelize.escape(filtros.idCliente)} AND p.status <> 'Cancelado')`));
     }
     return { [Op.and]: condicoes };
 }
@@ -236,6 +294,10 @@ function montarOrdem(filtros) {
         case 'recentes': return [['criado_em', 'DESC'], ['id_produto', 'DESC']];
         case 'estoque': return [['quantidade_estoque', 'ASC'], ['nome', 'ASC']];
         case 'estoque_desc': return [['quantidade_estoque', 'DESC'], ['nome', 'ASC']];
+        // Mais pedidos: soma de unidades em pedidos não cancelados; desempate por nome.
+        case 'mais_pedidos': return [[sequelize.literal(sqlUnidadesPedidas()), 'DESC'], ['nome', 'ASC'], ['id_produto', 'ASC']];
+        case 'meus_mais_pedidos':
+            return [[sequelize.literal(sqlUnidadesPedidas(filtros.idCliente)), 'DESC'], ['nome', 'ASC'], ['id_produto', 'ASC']];
         default: return [['nome', 'ASC'], ['id_produto', 'ASC']];
     }
 }
@@ -303,7 +365,8 @@ async function sugestoes(req, res) {
             id_produto: produto.id_produto,
             sku: produto.sku,
             nome: produto.nome,
-            imagem_url: produto.imagem_url,
+            imagem_url: produto.imagem_url || null,
+            sem_foto: !produto.imagem_url,
             marca: produto.marca ? produto.marca.nome : null
         })),
         categorias,
@@ -409,6 +472,39 @@ async function buscarProduto(idOuSku, opcoes = {}) {
     return Produto.findOne({ where: { sku: valor }, include: INCLUDES, ...opcoes });
 }
 
+/**
+ * GET /produtos/sem-foto?busca=&pagina=&limite= (equipe): produtos sem imagem (ativos e inativos), para a fila de fotos.
+ */
+async function listarSemFoto(req, res) {
+    const paginacao = lerPaginacao(req.query, { limitePadrao: 50, limiteMaximo: 200 });
+    const busca = lerBusca(req.query);
+    if (busca.length > 100) throw new ErroApi(400, 'FILTRO_INVALIDO', 'A busca deve ter no máximo 100 caracteres.');
+    const filtros = { termos: termosDeBusca(busca), categorias: [], subcategorias: [], marcas: [], campanha: null, disponibilidade: null, incluirInativos: true, semFoto: true };
+    const { rows, count } = await Produto.findAndCountAll({
+        where: montarWhere(filtros),
+        include: INCLUDES,
+        order: [['ativo', 'DESC'], ['nome', 'ASC'], ['id_produto', 'ASC']],
+        limit: paginacao.limite,
+        offset: paginacao.offset
+    });
+    return res.status(200).json({
+        produtos: rows.map((produto) => {
+            const { categoria, subcategoria } = separarCategorias(produto.categoria);
+            return {
+                id_produto: produto.id_produto,
+                sku: produto.sku,
+                codigo_barras: produto.codigo_barras || null,
+                nome: produto.nome,
+                marca: produto.marca ? produto.marca.nome : null,
+                categoria: categoria ? categoria.nome : null,
+                subcategoria: subcategoria ? subcategoria.nome : null,
+                ativo: produto.ativo
+            };
+        }),
+        paginacao: montarPaginacao(count, paginacao)
+    });
+}
+
 // GET /produtos/:id (id ou SKU). Produto desativado só aparece para a equipe.
 async function obter(req, res) {
     const produto = await buscarProduto(req.params.id);
@@ -436,6 +532,11 @@ async function validarReferencias(dados, transacao) {
 
 function tratarErroDeGravacao(erro) {
     if (erro instanceof UniqueConstraintError) {
+        const campos = Object.keys(erro.fields || {}).join(' ') + String(erro.parent && erro.parent.sqlMessage);
+        if (/codigo_barras/.test(campos)) {
+            throw new ErroApi(409, 'CODIGO_BARRAS_DUPLICADO', 'Já existe um produto com este código de barras.',
+                [{ campo: 'codigo_barras', mensagem: 'Código de barras já cadastrado.' }]);
+        }
         throw new ErroApi(409, 'SKU_DUPLICADO', 'Já existe um produto com este SKU.', [{ campo: 'sku', mensagem: 'SKU já cadastrado.' }]);
     }
     if (erro instanceof ForeignKeyConstraintError) {
@@ -452,7 +553,8 @@ async function cadastrar(req, res) {
     try {
         const produto = await sequelize.transaction(async (transacao) => {
             await validarReferencias(campos, transacao);
-            const novo = await Produto.create({ ...campos, quantidade_estoque: 0 }, { transaction: transacao });
+            // Nome digitado pela equipe: a importação nunca o troca pelo nome gerado do ERP.
+            const novo = await Produto.create({ ...campos, nome_manual: true, quantidade_estoque: 0 }, { transaction: transacao });
             await alterarEstoque(novo, estoqueInicial, {
                 tipo: 'ajuste',
                 observacao: 'Estoque inicial no cadastro do produto.',
@@ -494,6 +596,7 @@ function atualizar({ parcial }) {
                 await validarReferencias(dados, transacao);
                 // No PUT, campos opcionais omitidos voltam ao padrão.
                 const valores = parcial ? dados : {
+                    codigo_barras: null,
                     descricao: null,
                     destaques: null,
                     imagem_url: null,
@@ -507,6 +610,8 @@ function atualizar({ parcial }) {
                     ...dados
                 };
                 antes = instantaneo(produto, CAMPOS_AUDITORIA);
+                // Nome trocado pela equipe: a importação nunca o troca de volta pelo nome gerado do ERP.
+                if (valores.nome !== undefined && valores.nome !== produto.nome) valores.nome_manual = true;
                 await produto.update(valores, { transaction: transacao });
                 idProduto = produto.id_produto;
             });
@@ -678,6 +783,7 @@ async function enviarImagemPorLink(req, res) {
 
 module.exports = {
     listar,
+    listarSemFoto,
     sugestoes,
     filtrosDisponiveis,
     obter,

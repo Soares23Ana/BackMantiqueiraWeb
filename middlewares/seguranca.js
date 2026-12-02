@@ -2,6 +2,7 @@ const { rateLimit, ipKeyGenerator } = require('express-rate-limit');
 const { BaseError, ConnectionError } = require('sequelize');
 const config = require('../config/ambiente');
 const { documentoDoPedido } = require('../lib/chavePedidoSenha');
+const { identificadorDoLogin } = require('../lib/chaveLogin');
 const logger = require('../lib/logger');
 const { ErroApi, corpoErro } = require('../lib/erros');
 const { estado } = require('../db/conexao');
@@ -16,18 +17,65 @@ const limitadorGlobal = rateLimit({
     message: respostaLimite
 });
 
-// Por IP: só tentativas que falharam contam, para quem acerta a senha não ser bloqueado.
-const limitadorLogin = rateLimit({
+const respostaLimiteLogin = corpoErro(429, {
+    mensagem: 'Muitas tentativas de login. Tente novamente em alguns minutos.',
+    codigo: 'MUITAS_TENTATIVAS'
+});
+
+/**
+ * Limitador de falhas de login com a chave escolhida: cada tentativa conta ao entrar e um login certo ZERA a chave.
+ * Mesma resposta 429 em todos: não revela se a conta existe.
+ */
+function criarLimitadorFalhasLogin(limite, chave) {
+    const limitador = rateLimit({
+        windowMs: 15 * 60 * 1000,
+        limit: limite,
+        keyGenerator: chave,
+        standardHeaders: 'draft-8',
+        legacyHeaders: false,
+        message: respostaLimiteLogin
+    });
+    return (req, res, next) => {
+        res.on('finish', () => {
+            if (res.statusCode < 400) Promise.resolve(limitador.resetKey(chave(req))).catch(() => {});
+        });
+        return limitador(req, res, next);
+    };
+}
+
+// Por PAR IP + identificador (LOGIN_LIMITE, padrão 10 falhas em 15 min): clientes diferentes atrás do mesmo IP (rede da
+// loja, operadora com IP compartilhado) não se bloqueiam; o mesmo CNPJ em outro IP também não. Sem identificador
+// legível, a chave é só o IP.
+function criarLimitadorLoginPar(limite = config.limites.login) {
+    return criarLimitadorFalhasLogin(limite, (req) => {
+        const identificador = identificadorDoLogin(req);
+        return `par:${ipKeyGenerator(req.ip)}|${identificador}`;
+    });
+}
+const limitadorLogin = criarLimitadorLoginPar();
+
+// Por IP somando todos os identificadores (LOGIN_LIMITE_IP, padrão 100 em 15 min): trava larga contra quem testa
+// muitos CNPJs do mesmo IP. Só as falhas contam.
+const limitadorLoginIp = rateLimit({
     windowMs: 15 * 60 * 1000,
-    limit: config.limites.login,
+    limit: config.limites.loginIp,
     skipSuccessfulRequests: true,
     standardHeaders: 'draft-8',
     legacyHeaders: false,
-    message: corpoErro(429, {
-        mensagem: 'Muitas tentativas de login. Tente novamente em alguns minutos.',
-        codigo: 'MUITAS_TENTATIVAS'
-    })
+    message: respostaLimiteLogin
 });
+
+// Por identificador (CNPJ ou e-mail informado, normalizado; exista ou não): 10 falhas a cada 15 min por padrão
+// (LOGIN_LIMITE_IDENTIFICADOR). Pega o ataque a uma conta vindo de muitos IPs. Só as falhas contam: um login certo
+// ZERA o contador daquela chave. Mesma resposta 429 do limite por IP: não revela se a conta existe.
+// Limitação aceita: qualquer pessoa consegue travar por 15 min o login de um CNPJ errando a senha de propósito.
+function criarLimitadorLoginIdentificador(limite = config.limites.loginIdentificador) {
+    return criarLimitadorFalhasLogin(limite, (req) => {
+        const identificador = identificadorDoLogin(req);
+        return identificador ? `login:${identificador}` : ipKeyGenerator(req.ip);
+    });
+}
+const limitadorLoginIdentificador = criarLimitadorLoginIdentificador();
 
 // Por IP: evita criação de contas em massa.
 const limitadorCadastro = rateLimit({
@@ -171,6 +219,10 @@ function tratarErros(erro, req, res, next) {
     } else if (erro.type === 'entity.too.large') {
         status = 413;
         corpo = { mensagem: 'O corpo da requisição é grande demais.' };
+    } else if (erro instanceof BaseError && ['ER_NO_SUCH_TABLE', 'ER_BAD_FIELD_ERROR'].includes((erro.original || erro.parent || {}).code)) {
+        // Tabela ou coluna que ainda não existe: o banco está atrás do código (migrations não aplicadas).
+        status = 503;
+        corpo = { mensagem: 'O banco de dados está desatualizado (migrations pendentes): rode npm run preparar.', codigo: 'MIGRATIONS_PENDENTES' };
     } else if (erro instanceof ConnectionError) {
         status = 503;
         corpo = { mensagem: 'Banco de dados indisponível. Tente novamente em instantes.', codigo: 'BANCO_INDISPONIVEL' };
@@ -193,7 +245,7 @@ function tratarErros(erro, req, res, next) {
 }
 
 module.exports = {
-    limitadorGlobal, limitadorLogin, limitadorCadastro, limitadorEventos, limitadorCep, limitadorCnpj, limitadorImagemLink,
+    limitadorGlobal, limitadorLogin, limitadorLoginIp, criarLimitadorLoginPar, limitadorLoginIdentificador, criarLimitadorLoginIdentificador, limitadorCadastro, limitadorEventos, limitadorCep, limitadorCnpj, limitadorImagemLink,
     limitadorRedefinicaoGerar, limitadorRedefinicaoPublica, criarLimitadorRedefinicaoPublica,
     limitadorPedidoSenhaIp, limitadorPedidoSenhaCnpj, criarLimitadorPedidoSenhaIp, criarLimitadorPedidoSenhaCnpj,
     exigirBanco, rotaNaoEncontrada, tratarErros

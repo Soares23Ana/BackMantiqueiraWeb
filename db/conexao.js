@@ -44,7 +44,7 @@ async function avisarMigracoesPendentes() {
     try {
         const pendentes = await listarPendentes(sequelize);
         if (pendentes.length > 0) {
-            logger.warn('Existem migrations pendentes. Execute "npm run migrar".', {
+            logger.warn('Existem migrations pendentes: rode "npm run preparar".', {
                 pendentes: pendentes.map((migracao) => migracao.arquivo)
             });
         }

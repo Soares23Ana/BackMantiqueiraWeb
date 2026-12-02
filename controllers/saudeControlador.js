@@ -1,4 +1,5 @@
 const { version } = require('../package.json');
+const { QueryTypes } = require('sequelize');
 const sequelize = require('../db/conn');
 const { verificarBanco } = require('../db/conexao');
 const { listarPendentes } = require('../db/migracoes');
@@ -9,6 +10,18 @@ const config = require('../config/ambiente');
 const { avaliarRede } = require('../lib/rede');
 
 const iniciadoEm = new Date();
+const AVISO_MIGRATIONS = 'migrations pendentes: rode npm run preparar';
+// Tabelas das últimas funcionalidades: se faltarem, as telas de importação, mapas e painel falham.
+const TABELAS_ESSENCIAIS = ['mapa_categorias_erp', 'mapa_fabricantes', 'abreviacoes', 'importacoes_lote', 'importacoes_itens'];
+
+async function tabelasAusentes() {
+    const linhas = await sequelize.query(
+        'SELECT TABLE_NAME AS nome FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN (:tabelas)',
+        { replacements: { tabelas: TABELAS_ESSENCIAIS }, type: QueryTypes.SELECT }
+    );
+    const existentes = new Set(linhas.map((linha) => linha.nome || linha.TABLE_NAME));
+    return TABELAS_ESSENCIAIS.filter((tabela) => !existentes.has(tabela));
+}
 
 async function dataUltimaSincronizacao(tipo) {
     try {
@@ -36,23 +49,33 @@ async function verificarSaudeDetalhada(req, res) {
     const latencia = Date.now() - inicio;
 
     let migracoesPendentes = null;
+    let ausentes = [];
     if (bancoOk) {
         try {
             migracoesPendentes = (await listarPendentes(sequelize)).map((migracao) => migracao.arquivo);
         } catch {
             migracoesPendentes = null;
         }
+        try {
+            ausentes = await tabelasAusentes();
+        } catch {
+            ausentes = [];
+        }
     }
+    // Migration pendente ou tabela das últimas funcionalidades ausente: o banco precisa de "npm run preparar".
+    const avisoBanco = bancoOk && ((migracoesPendentes && migracoesPendentes.length > 0) || ausentes.length > 0) ? AVISO_MIGRATIONS : null;
     const memoria = process.memoryUsage();
     const jobs = situacaoJobs();
     const uploads = await estadoPastaUploads();
     return res.status(bancoOk ? 200 : 503).json({
-        status: bancoOk && uploads.gravavel && migracoesPendentes && migracoesPendentes.length === 0 && jobs.every((job) => job.situacao === 'ok') ? 'ok' : 'degradado',
+        status: bancoOk && uploads.gravavel && migracoesPendentes && migracoesPendentes.length === 0 && ausentes.length === 0 && jobs.every((job) => job.situacao === 'ok') ? 'ok' : 'degradado',
         versao: version,
         banco: {
             status: bancoOk ? 'conectado' : 'indisponivel',
             latencia_ms: bancoOk ? latencia : null,
-            migracoes_pendentes: migracoesPendentes
+            migracoes_pendentes: migracoesPendentes,
+            tabelas_ausentes: ausentes,
+            aviso: avisoBanco
         },
         processo: {
             iniciado_em: iniciadoEm.toISOString(),

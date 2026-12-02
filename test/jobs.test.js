@@ -100,7 +100,7 @@ describe('/saude/detalhado: estado dos jobs', () => {
     test('mostra por job última execução, status, duração, próxima execução e falhas seguidas', async () => {
         jobs._teste.reiniciarParaTestes();
         const corpo = await saude();
-        assert.deepEqual(corpo.jobs.map((j) => j.nome), ['catalogo', 'carga-completa', 'estoque', 'limpeza-eventos']);
+        assert.deepEqual(corpo.jobs.map((j) => j.nome), ['catalogo', 'carga-completa', 'estoque', 'limpeza-eventos', 'limpeza-importacoes']);
         for (const job of corpo.jobs) {
             assert.equal(job.ultima_execucao, null);
             assert.equal(job.ultimo_status, null);

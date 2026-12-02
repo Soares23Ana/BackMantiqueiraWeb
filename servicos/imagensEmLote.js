@@ -22,11 +22,13 @@ function ehDoSistema(segmentos) {
     return segmentos.some((segmento) => segmento === '__MACOSX' || (segmento.startsWith('.') && segmento !== '.' && segmento !== '..'));
 }
 
-// Casa o nome do arquivo (sem pasta e sem extensão, sem espaços nas pontas, sem diferenciar maiúsculas) somente com o
-// SKU gravado no banco. O nome interno do ZIP nunca é usado para gravar nada.
+// Casa o nome do arquivo (sem pasta e sem extensão, sem espaços nas pontas, sem diferenciar maiúsculas) com o SKU
+// gravado no banco e, se nenhum SKU casar, com o código de barras. O nome interno do ZIP nunca é usado para gravar nada.
 async function acharProduto(chave) {
     const candidatos = await Produto.findAll({ where: where(fn('LOWER', col('sku')), chave), limit: 5 });
-    return candidatos.find((produto) => String(produto.sku).trim().toLowerCase() === chave) || null;
+    const porSku = candidatos.find((produto) => String(produto.sku).trim().toLowerCase() === chave);
+    if (porSku) return porSku;
+    return /^\d{8,14}$/.test(chave) ? Produto.findOne({ where: { codigo_barras: chave } }) : null;
 }
 
 function relatorioVazio() {
@@ -166,4 +168,4 @@ async function aplicarImagensEmLote({ caminhoZip, substituir = false, usuario })
     }
 }
 
-module.exports = { aplicarImagensEmLote };
+module.exports = { aplicarImagensEmLote, ehDoSistema };

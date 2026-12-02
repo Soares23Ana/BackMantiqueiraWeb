@@ -1,4 +1,5 @@
-const { Op } = require('sequelize');
+const { Op, QueryTypes } = require('sequelize');
+const sequelize = require('../db/conn');
 const { Usuario, Produto, Pedido, ItemPedido, PedidoHistorico } = require('../models');
 const { STATUS_PEDIDO } = require('../models/Pedido');
 const { ErroApi } = require('../lib/erros');
@@ -30,6 +31,9 @@ const INCLUDE_FUNCIONARIO = {
     required: false
 };
 
+// Atributo calculado "parado" (0/1) para as consultas da equipe; ver sqlPedidoParado em servicos/pedidos.js.
+const atributoParado = (horas) => [sequelize.literal(servicoPedidos.sqlPedidoParado('`Pedido`', horas)), 'parado'];
+
 // Formato único de pedido nas respostas. Não há valores financeiros.
 function apresentarPedido(pedido, usuario, { comHistorico = false } = {}) {
     const dados = {
@@ -45,7 +49,8 @@ function apresentarPedido(pedido, usuario, { comHistorico = false } = {}) {
             id_produto: item.id_produto,
             sku: item.produto ? item.produto.sku : null,
             nome: item.produto ? item.produto.nome : null,
-            imagem_url: item.produto ? item.produto.imagem_url : null,
+            imagem_url: (item.produto && item.produto.imagem_url) || null,
+            sem_foto: !(item.produto && item.produto.imagem_url),
             quantidade: item.quantidade
         })),
         total_itens: (pedido.itens || []).reduce((soma, item) => soma + item.quantidade, 0),
@@ -58,6 +63,12 @@ function apresentarPedido(pedido, usuario, { comHistorico = false } = {}) {
         // Visto compartilhado da equipe; o cliente nunca recebe estes campos.
         dados.visto = pedido.visto_em !== null && pedido.visto_em !== undefined;
         dados.visto_em = pedido.visto_em || null;
+        // Aviso pelo WhatsApp: true só se o último aviso foi feito no status em que o pedido está agora.
+        dados.cliente_avisado = Boolean(pedido.ultimo_status_avisado) && pedido.ultimo_status_avisado === pedido.status;
+        dados.cliente_avisado_em = pedido.cliente_avisado_em || null;
+        // Parado: "Aguardando Separação" ou "Em Separação" há mais que horas_pedido_parado desde a última mudança.
+        const parado = typeof pedido.get === 'function' ? pedido.get('parado') : pedido.parado;
+        if (parado !== undefined) dados.parado = Boolean(Number(parado));
     }
     if (comHistorico) {
         dados.historico = (pedido.historico || []).map((registro) => ({
@@ -91,13 +102,14 @@ function lerStatus(valor) {
     return lista;
 }
 
-// ?visto=true|false (equipe): só os já vistos ou só os não vistos.
-function lerVisto(valor) {
+// ?visto=true|false (equipe): só os já vistos ou só os não vistos. Mesmo formato para ?parado=.
+function lerBooleano(valor, nome) {
     if (valor === undefined) return null;
     if (valor === 'true') return true;
     if (valor === 'false') return false;
-    throw new ErroApi(400, 'FILTRO_INVALIDO', 'Use visto=true ou visto=false.');
+    throw new ErroApi(400, 'FILTRO_INVALIDO', `Use ${nome}=true ou ${nome}=false.`);
 }
+const lerVisto = (valor) => lerBooleano(valor, 'visto');
 
 // Período em datas locais (AAAA-MM-DD), inclusivo nas duas pontas.
 function lerPeriodo(de, ate) {
@@ -131,6 +143,65 @@ async function criarPedido(req, res) {
 }
 
 /**
+ * Filtros de período (de, ate) e busca (cliente: nome, razão social, e-mail, CNPJ; ou número do pedido), comuns a
+ * GET /pedidos e GET /pedidos/contagens. A busca usa a associação "cliente": a consulta precisa incluí-la.
+ * Devolve true se a busca foi aplicada.
+ */
+function aplicarPeriodoEBusca(where, query) {
+    const periodo = lerPeriodo(query.de, query.ate);
+    if (periodo) where.data_pedido = periodo;
+
+    const busca = typeof query.busca === 'string' ? query.busca.trim().slice(0, 100) : '';
+    if (!busca) return false;
+    const opcoes = [
+        { '$cliente.nome$': { [Op.like]: `%${busca}%` } },
+        { '$cliente.razao_social$': { [Op.like]: `%${busca}%` } },
+        { '$cliente.email$': { [Op.like]: `%${busca}%` } }
+    ];
+    const digitos = somenteDigitos(busca);
+    if (/^#?\d+$/.test(busca)) opcoes.push({ id_pedido: Number(digitos) });
+    const cnpjBusca = normalizarCnpj(busca);
+    if (cnpjBusca.length >= 4) opcoes.push({ '$cliente.cnpj$': { [Op.like]: `%${cnpjBusca}%` } });
+    where[Op.or] = opcoes;
+    return true;
+}
+
+/**
+ * GET /pedidos/contagens (equipe): números da faixa de status da tela de Pedidos. Respeita o período (de, ate) e a
+ * busca de GET /pedidos, mas ignora status, visto e parado (a faixa mostra sempre todos os números do período).
+ * Uma única consulta agregada (GROUP BY status); "novos" = não vistos pela equipe; "parados" como em ?parado=true.
+ */
+async function contagensPedidos(req, res) {
+    const where = {};
+    const comBusca = aplicarPeriodoEBusca(where, req.query);
+    const horasParado = await servicoPedidos.lerHorasPedidoParado();
+    const linhas = await Pedido.findAll({
+        where,
+        attributes: [
+            'status',
+            [sequelize.fn('COUNT', sequelize.col('Pedido.id_pedido')), 'total'],
+            [sequelize.literal('SUM(CASE WHEN `Pedido`.visto_em IS NULL THEN 1 ELSE 0 END)'), 'novos'],
+            [sequelize.literal(`SUM(CASE WHEN ${servicoPedidos.sqlPedidoParado('`Pedido`', horasParado)} THEN 1 ELSE 0 END)`), 'parados']
+        ],
+        // A associação só entra quando há busca (o filtro usa os campos do cliente); sem colunas extras.
+        include: comBusca ? [{ model: Usuario, as: 'cliente', attributes: [] }] : [],
+        group: ['Pedido.status'],
+        raw: true
+    });
+    const porStatus = Object.fromEntries(STATUS_PEDIDO.map((status) => [status, 0]));
+    let total = 0;
+    let novos = 0;
+    let parados = 0;
+    for (const linha of linhas) {
+        porStatus[linha.status] = Number(linha.total);
+        total += Number(linha.total);
+        novos += Number(linha.novos || 0);
+        parados += Number(linha.parados || 0);
+    }
+    return res.status(200).json({ por_status: porStatus, total, novos, parados });
+}
+
+/**
  * GET /pedidos (equipe). Filtros: status (vários separados por vírgula), id_cliente,
  * de/ate (data do pedido) e busca (número do pedido, nome, razão social, e-mail ou CNPJ do cliente).
  */
@@ -148,25 +219,18 @@ async function listarPedidos(req, res) {
     }
     const visto = lerVisto(req.query.visto);
     if (visto !== null) where.visto_em = visto ? { [Op.ne]: null } : null;
-    const periodo = lerPeriodo(req.query.de, req.query.ate);
-    if (periodo) where.data_pedido = periodo;
-
-    const busca = typeof req.query.busca === 'string' ? req.query.busca.trim().slice(0, 100) : '';
-    if (busca) {
-        const opcoes = [
-            { '$cliente.nome$': { [Op.like]: `%${busca}%` } },
-            { '$cliente.razao_social$': { [Op.like]: `%${busca}%` } },
-            { '$cliente.email$': { [Op.like]: `%${busca}%` } }
-        ];
-        const digitos = somenteDigitos(busca);
-        if (/^#?\d+$/.test(busca)) opcoes.push({ id_pedido: Number(digitos) });
-        const cnpjBusca = normalizarCnpj(busca);
-        if (cnpjBusca.length >= 4) opcoes.push({ '$cliente.cnpj$': { [Op.like]: `%${cnpjBusca}%` } });
-        where[Op.or] = opcoes;
+    // ?parado=true: só os parados; ?parado=false: os demais.
+    const horasParado = await servicoPedidos.lerHorasPedidoParado();
+    const parado = lerBooleano(req.query.parado, 'parado');
+    if (parado !== null) {
+        const expressao = servicoPedidos.sqlPedidoParado('`Pedido`', horasParado);
+        where[Op.and] = [sequelize.literal(parado ? expressao : `NOT ${expressao}`)];
     }
+    aplicarPeriodoEBusca(where, req.query);
 
     const { rows, count } = await Pedido.findAndCountAll({
         where,
+        attributes: { include: [atributoParado(horasParado)] },
         include: [INCLUDE_CLIENTE, INCLUDE_FUNCIONARIO, INCLUDE_ITENS],
         order: [['data_pedido', 'DESC'], ['id_pedido', 'DESC']],
         limit: paginacao.limite,
@@ -201,7 +265,9 @@ async function listarMeusPedidos(req, res) {
 // GET /pedidos/:id_pedido: equipe vê qualquer pedido; cliente só o próprio (o de outro aparece como inexistente).
 async function obterPedido(req, res) {
     const idPedido = lerIdPedido(req.params.id_pedido);
+    const equipe = ehEquipe(req.usuario);
     const pedido = await Pedido.findByPk(idPedido, {
+        ...(equipe && { attributes: { include: [atributoParado(await servicoPedidos.lerHorasPedidoParado())] } }),
         include: [
             INCLUDE_CLIENTE,
             INCLUDE_FUNCIONARIO,
@@ -315,7 +381,8 @@ async function repetirPedido(req, res) {
             id_produto: produto.id_produto,
             sku: produto.sku,
             nome: produto.nome,
-            imagem_url: produto.imagem_url,
+            imagem_url: produto.imagem_url || null,
+            sem_foto: !produto.imagem_url,
             multiplo_venda: multiplo,
             disponibilidade: produto.ativo ? disponibilidade(produto) : 'indisponivel',
             faixa_estoque: produto.ativo
@@ -338,7 +405,79 @@ async function repetirPedido(req, res) {
     });
 }
 
+// GET /pedidos/datas-entrega (cliente): dias úteis aceitos em data_entrega_desejada, de agora até 90 dias.
+async function datasEntrega(req, res) {
+    return res.status(200).json(await servicoPedidos.obterDatasEntrega());
+}
+
+// POST /pedidos/:id_pedido/avisar-cliente (equipe): { telefone_whatsapp, mensagem, link } para abrir o WhatsApp.
+async function avisarCliente(req, res) {
+    const idPedido = lerIdPedido(req.params.id_pedido);
+    return res.status(200).json(await servicoPedidos.avisarCliente(idPedido, req.usuario));
+}
+
+/**
+ * GET /pedidos/lista-separacao?status=Aguardando Separação (equipe): folha de separação de vários pedidos.
+ * Soma as quantidades por produto (itens ordenados por categoria e nome) e lista os pedidos incluídos.
+ * Aceita um ou mais status separados por vírgula; padrão "Aguardando Separação". Sem valores financeiros.
+ */
+async function listaSeparacao(req, res) {
+    const status = lerStatus(req.query.status) || ['Aguardando Separação'];
+    const consultar = (sql) => sequelize.query(sql, { replacements: { status }, type: QueryTypes.SELECT });
+    const [linhas, pedidos] = await Promise.all([
+        consultar(`
+            SELECT i.id_pedido, i.quantidade, pr.id_produto, pr.sku, pr.nome, pr.multiplo_venda, m.nome AS marca,
+                   COALESCE(cp.nome, c.nome) AS categoria, CASE WHEN cp.id_categoria IS NULL THEN NULL ELSE c.nome END AS subcategoria
+            FROM itens_pedido i
+            JOIN pedidos p ON p.id_pedido = i.id_pedido
+            JOIN produtos pr ON pr.id_produto = i.id_produto
+            LEFT JOIN marcas m ON m.id_marca = pr.id_marca
+            LEFT JOIN categorias c ON c.id_categoria = pr.id_categoria
+            LEFT JOIN categorias cp ON cp.id_categoria = c.id_pai
+            WHERE p.status IN (:status)
+            ORDER BY COALESCE(cp.nome, c.nome) IS NULL, COALESCE(cp.nome, c.nome), subcategoria, pr.nome, pr.id_produto, i.id_pedido`),
+        consultar(`
+            SELECT p.id_pedido, p.data_entrega_desejada, p.observacao, u.nome, u.razao_social
+            FROM pedidos p JOIN usuarios u ON u.id_usuario = p.id_cliente
+            WHERE p.status IN (:status)
+            ORDER BY p.data_pedido ASC, p.id_pedido ASC`)
+    ]);
+    const itens = new Map();
+    for (const linha of linhas) {
+        if (!itens.has(linha.id_produto)) {
+            itens.set(linha.id_produto, {
+                id_produto: linha.id_produto,
+                sku: linha.sku,
+                nome: linha.nome,
+                marca: linha.marca,
+                categoria: linha.categoria,
+                quantidade_total: 0,
+                multiplo_venda: Math.max(linha.multiplo_venda, 1),
+                pedidos: []
+            });
+        }
+        const item = itens.get(linha.id_produto);
+        item.quantidade_total += linha.quantidade;
+        item.pedidos.push({ id_pedido: linha.id_pedido, quantidade: linha.quantidade });
+    }
+    return res.status(200).json({
+        gerado_em: new Date(),
+        total_pedidos: pedidos.length,
+        itens: [...itens.values()],
+        pedidos: pedidos.map((pedido) => ({
+            id_pedido: pedido.id_pedido,
+            cliente: pedido.razao_social || pedido.nome,
+            data_entrega_desejada: pedido.data_entrega_desejada,
+            observacao: pedido.observacao
+        }))
+    });
+}
+
 module.exports = {
+    contagensPedidos,
+    datasEntrega,
+    avisarCliente,
+    listaSeparacao,
     criarPedido,
     listarPedidos,
     listarMeusPedidos,

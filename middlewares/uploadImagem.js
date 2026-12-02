@@ -1,6 +1,7 @@
 const fsPromises = require('node:fs/promises');
 const multer = require('multer');
 const logger = require('../lib/logger');
+const { corpoErro } = require('../lib/erros');
 const { assinaturaConfere, lerCabecalho, LIMITE_IMAGEM_BYTES } = require('../lib/imagem');
 const { PASTA_UPLOADS, EXTENSAO_POR_TIPO: extensoesPorTipo, garantirPasta, novoNomeDeUpload } = require('../lib/uploads');
 
@@ -62,4 +63,29 @@ async function verificarConteudoImagem(req, res, next) {
     }
 }
 
-module.exports = { receberImagem, verificarConteudoImagem };
+// Imagens da página inicial (POST /cms/imagens): campo "arquivo", só JPG, PNG e WEBP, até 2 MB.
+// Os erros seguem o formato padrão (422 VALIDACAO); a assinatura é conferida por verificarConteudoImagem.
+const LIMITE_IMAGEM_CMS_BYTES = 2 * 1024 * 1024;
+const TIPOS_IMAGEM_CMS = ['image/jpeg', 'image/png', 'image/webp'];
+const multerImagemCms = multer({
+    storage: armazenamento,
+    limits: { fileSize: LIMITE_IMAGEM_CMS_BYTES, files: 1 },
+    fileFilter: (req, arquivo, callback) => {
+        if (!TIPOS_IMAGEM_CMS.includes(arquivo.mimetype)) {
+            return callback(new Error('Formato inválido. Envie uma imagem JPG, PNG ou WEBP.'));
+        }
+        return callback(null, true);
+    }
+});
+
+function receberImagemCms(req, res, next) {
+    multerImagemCms.single('arquivo')(req, res, (erro) => {
+        if (!erro) return next();
+        const mensagem = erro instanceof multer.MulterError && erro.code === 'LIMIT_FILE_SIZE'
+            ? 'A imagem deve ter no máximo 2 MB.'
+            : erro instanceof multer.MulterError ? 'Envie um único arquivo no campo "arquivo".' : erro.message;
+        return res.status(422).json(corpoErro(422, { mensagem, codigo: 'VALIDACAO', detalhes: [{ campo: 'arquivo', mensagem }] }));
+    });
+}
+
+module.exports = { receberImagem, verificarConteudoImagem, receberImagemCms, LIMITE_IMAGEM_CMS_BYTES };

@@ -240,7 +240,7 @@ describe('importação por pasta (jobs)', () => {
     test('jobs têm expressões válidas e ficam desligados nos testes', () => {
         const cron = require('node-cron');
         const { DEFINICOES, situacaoJobs } = require('../jobs');
-        assert.deepEqual(DEFINICOES.map((d) => [d.nome, d.expressao]), [['catalogo', '0 * * * *'], ['carga-completa', '0 0 * * *'], ['estoque', '*/30 * * * *'], ['limpeza-eventos', '0 3 * * *']]);
+        assert.deepEqual(DEFINICOES.map((d) => [d.nome, d.expressao]), [['catalogo', '0 * * * *'], ['carga-completa', '0 0 * * *'], ['estoque', '*/30 * * * *'], ['limpeza-eventos', '0 3 * * *'], ['limpeza-importacoes', '15 * * * *']]);
         assert.ok(DEFINICOES.every((d) => cron.validate(d.expressao)));
         assert.ok(situacaoJobs().every((job) => job.ativo === false && job.fuso === 'America/Sao_Paulo'));
     });
@@ -355,7 +355,7 @@ describe('CMS: blocos de conteúdo', () => {
 describe('configurações', () => {
     test('públicas aparecem sem login; meta_reposicao é privada', async () => {
         const resposta = await request(app).get('/api/v1/configuracoes/publicas').expect(200);
-        assert.deepEqual(Object.keys(resposta.body).sort(), ['aviso_topo', 'email_contato', 'horario_atendimento', 'telefone_contato', 'whatsapp']);
+        assert.deepEqual(Object.keys(resposta.body).sort(), ['aviso_topo', 'cnpj_empresa', 'email_contato', 'endereco_empresa', 'horario_atendimento', 'instagram_url', 'nome_empresa', 'telefone_contato', 'whatsapp']);
         const daEquipe = await request(app).get('/api/v1/configuracoes').set('Authorization', equipe.auth).expect(200);
         assert.equal(daEquipe.body.configuracoes.find((c) => c.chave === 'meta_reposicao').valor, '50');
         await request(app).get('/api/v1/configuracoes').set('Authorization', cliente.auth).expect(403);
@@ -407,7 +407,7 @@ describe('/saude/detalhado', () => {
         assert.equal(resposta.body.status, 'ok');
         assert.deepEqual(resposta.body.banco.migracoes_pendentes, []);
         assert.equal(typeof resposta.body.banco.latencia_ms, 'number');
-        assert.equal(resposta.body.jobs.length, 4);
+        assert.equal(resposta.body.jobs.length, 5);
         assert.ok(resposta.body.sincronizacoes.ultima_carga_completa);
         assert.ok(resposta.body.sincronizacoes.ultima_estoque);
         assert.equal(resposta.body.uploads.gravavel, true);

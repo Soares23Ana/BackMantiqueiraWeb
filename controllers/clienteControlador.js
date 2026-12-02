@@ -112,6 +112,58 @@ const ORDENACOES_CLIENTES = {
  * ordenar=nome (padrão), mais_pedidos (quem tem mais pedidos não cancelados primeiro) ou recentes
  * (padrão com novos_dias, que filtra quem se cadastrou nos últimos N dias).
  */
+// Busca de GET /clientes e GET /clientes/contagens: nome, razão social, e-mail, cidade do endereço principal ou CNPJ.
+function condicaoBusca(busca) {
+    // O CNPJ é gravado normalizado (maiúsculas, sem pontuação); "11.222.333" também encontra "11222333...".
+    const cnpjBusca = normalizarCnpj(busca);
+    return [
+        { nome: { [Op.like]: `%${busca}%` } },
+        { razao_social: { [Op.like]: `%${busca}%` } },
+        { email: { [Op.like]: `%${busca}%` } },
+        sequelize.where(sequelize.literal(`(${CIDADE_PRINCIPAL_SQL})`), { [Op.like]: `%${busca}%` }),
+        ...(cnpjBusca.length >= 2 ? [{ cnpj: { [Op.like]: `%${cnpjBusca}%` } }] : [])
+    ];
+}
+
+const DIAS_NOVOS = 7;
+
+/**
+ * GET /clientes/contagens (equipe): números dos chips da tela de Clientes. Respeita a busca de GET /clientes e
+ * ignora os chips (novos_dias, sem_cnpj, ordenar): os números são sempre do resultado da busca inteiro.
+ * Uma única consulta agregada sobre usuarios (tipo cliente).
+ */
+async function contagensClientes(req, res) {
+    const busca = typeof req.query.busca === 'string' ? req.query.busca.trim() : '';
+    if (busca.length > 100) {
+        throw new ErroApi(400, 'FILTRO_INVALIDO', 'A busca deve ter no máximo 100 caracteres.');
+    }
+    const where = { tipo: 'cliente' };
+    if (busca) where[Op.or] = condicaoBusca(busca);
+    // Mesmo corte do contador clientes_novos_7_dias do painel (últimos 7 x 24 h).
+    const corteNovos = sequelize.escape(new Date(Date.now() - DIAS_NOVOS * 24 * 60 * 60 * 1000));
+    const soma = (condicao) => sequelize.literal(`COALESCE(SUM(CASE WHEN ${condicao} THEN 1 ELSE 0 END), 0)`);
+    const [linha] = await Usuario.findAll({
+        where,
+        attributes: [
+            [sequelize.fn('COUNT', sequelize.col('Usuario.id_usuario')), 'total'],
+            [soma(`Usuario.criado_em >= ${corteNovos}`), 'novos_7_dias'],
+            [soma('Usuario.cnpj IS NULL'), 'sem_cnpj'],
+            // Pedido de nova senha pendente (o mesmo que o painel conta em redefinicoes_pendentes).
+            [soma(`EXISTS (SELECT 1 FROM pedidos_redefinicao_senha r WHERE r.id_usuario = Usuario.id_usuario AND r.status = 'pendente')`), 'com_pedido_senha'],
+            [soma('Usuario.ativo = FALSE'), 'inativos']
+        ],
+        raw: true
+    });
+    const numero = (campo) => Number((linha && linha[campo]) || 0);
+    return res.status(200).json({
+        total: numero('total'),
+        novos_7_dias: numero('novos_7_dias'),
+        sem_cnpj: numero('sem_cnpj'),
+        com_pedido_senha: numero('com_pedido_senha'),
+        inativos: numero('inativos')
+    });
+}
+
 async function listarClientes(req, res) {
     const paginacao = lerPaginacao(req.query, { limitePadrao: 20, limiteMaximo: 100 });
 
@@ -135,20 +187,17 @@ async function listarClientes(req, res) {
     if (novosDias) {
         where.criado_em = { [Op.gte]: new Date(Date.now() - novosDias * 24 * 60 * 60 * 1000) };
     }
-    if (busca) {
-        // O CNPJ é gravado normalizado (maiúsculas, sem pontuação); "11.222.333" também encontra "11222333...".
-        const cnpjBusca = normalizarCnpj(busca);
-        where[Op.or] = [
-            { nome: { [Op.like]: `%${busca}%` } },
-            { razao_social: { [Op.like]: `%${busca}%` } },
-            { email: { [Op.like]: `%${busca}%` } },
-            sequelize.where(sequelize.literal(`(${CIDADE_PRINCIPAL_SQL})`), { [Op.like]: `%${busca}%` }),
-            ...(cnpjBusca.length >= 2 ? [{ cnpj: { [Op.like]: `%${cnpjBusca}%` } }] : [])
-        ];
-    }
+    if (busca) where[Op.or] = condicaoBusca(busca);
     // Clientes que não conseguem entrar pelo CNPJ (sem CNPJ ou com CNPJ pendente da migração 004).
     if (req.query.sem_cnpj === 'true') {
         where.cnpj = null;
+    }
+    // ativo=true|false: só os ativos ou só os desativados (combina com busca, novos_dias e sem_cnpj).
+    if (req.query.ativo !== undefined) {
+        if (!['true', 'false'].includes(req.query.ativo)) {
+            throw new ErroApi(400, 'FILTRO_INVALIDO', 'ativo deve ser true ou false.');
+        }
+        where.ativo = req.query.ativo === 'true';
     }
 
     try {
@@ -495,4 +544,4 @@ async function definirSenhaTemporaria(req, res) {
     });
 }
 
-module.exports = { listarClientes, obterDetalhesCliente, obterHistoricoCliente, atualizarCliente, definirSenhaTemporaria };
+module.exports = { contagensClientes, listarClientes, obterDetalhesCliente, obterHistoricoCliente, atualizarCliente, definirSenhaTemporaria };

@@ -10,6 +10,18 @@ USE mantiqueira_db;
 
 SET FOREIGN_KEY_CHECKS = 0;
 
+CREATE TABLE `abreviacoes` (
+  `id` int NOT NULL AUTO_INCREMENT,
+  `palavra` varchar(60) COLLATE utf8mb4_bin NOT NULL,
+  `expansao` varchar(120) COLLATE utf8mb4_bin DEFAULT NULL,
+  `tipo` enum('expandir','ambigua','minuscula') COLLATE utf8mb4_bin NOT NULL,
+  `criado_em` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `atualizado_em` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_abreviacoes_palavra` (`palavra`),
+  KEY `idx_abreviacoes_tipo` (`tipo`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
 CREATE TABLE `auditoria` (
   `id_auditoria` bigint NOT NULL AUTO_INCREMENT,
   `id_usuario` int DEFAULT NULL,
@@ -191,14 +203,100 @@ CREATE TABLE `fornecedores` (
   UNIQUE KEY `cnpj` (`cnpj`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
+CREATE TABLE `importacoes_itens` (
+  `id` int NOT NULL AUTO_INCREMENT,
+  `id_importacao` int NOT NULL,
+  `id_produto` int DEFAULT NULL,
+  `acao` enum('criado','atualizado') NOT NULL,
+  `antes` json DEFAULT NULL,
+  `foto_adicionada` tinyint(1) NOT NULL DEFAULT '0',
+  `imagem_nova` varchar(2048) DEFAULT NULL,
+  `imagem_substituida` varchar(2048) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_importacoes_itens_lote` (`id_importacao`),
+  KEY `idx_importacoes_itens_produto` (`id_produto`),
+  CONSTRAINT `fk_importacoes_itens_lote` FOREIGN KEY (`id_importacao`) REFERENCES `importacoes_lote` (`id_importacao`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE `importacoes_lote` (
+  `id_importacao` int NOT NULL AUTO_INCREMENT,
+  `id_usuario` int DEFAULT NULL,
+  `status` enum('previa','processando','concluida','falha','cancelada','desfeita') NOT NULL DEFAULT 'previa',
+  `arquivo_planilha` varchar(255) NOT NULL,
+  `arquivo_zip` varchar(255) DEFAULT NULL,
+  `interpretacao_categoria` enum('erp','site','ambigua') DEFAULT NULL,
+  `opcoes` json DEFAULT NULL,
+  `colunas` json DEFAULT NULL,
+  `resumo` json DEFAULT NULL,
+  `pendencias` json DEFAULT NULL,
+  `erros` json DEFAULT NULL,
+  `avisos` json DEFAULT NULL,
+  `progresso` json DEFAULT NULL,
+  `analise` json DEFAULT NULL,
+  `mensagem` varchar(500) DEFAULT NULL,
+  `criado_em` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `confirmado_em` datetime DEFAULT NULL,
+  `concluido_em` datetime DEFAULT NULL,
+  `desfeito_em` datetime DEFAULT NULL,
+  PRIMARY KEY (`id_importacao`),
+  KEY `idx_importacoes_lote_status` (`status`,`criado_em`),
+  KEY `idx_importacoes_lote_concluido` (`concluido_em`),
+  KEY `fk_importacoes_lote_usuario` (`id_usuario`),
+  CONSTRAINT `fk_importacoes_lote_usuario` FOREIGN KEY (`id_usuario`) REFERENCES `usuarios` (`id_usuario`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
 CREATE TABLE `itens_pedido` (
   `id_pedido` int NOT NULL,
   `id_produto` int NOT NULL,
   `quantidade` int NOT NULL,
   PRIMARY KEY (`id_pedido`,`id_produto`),
-  KEY `fk_itens_produto` (`id_produto`),
+  KEY `idx_itens_pedido_produto` (`id_produto`,`id_pedido`,`quantidade`),
   CONSTRAINT `fk_itens_pedido` FOREIGN KEY (`id_pedido`) REFERENCES `pedidos` (`id_pedido`) ON DELETE CASCADE,
   CONSTRAINT `fk_itens_produto` FOREIGN KEY (`id_produto`) REFERENCES `produtos` (`id_produto`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE `mapa_categorias_erp` (
+  `id` int NOT NULL AUTO_INCREMENT,
+  `nome_erp` varchar(255) NOT NULL,
+  `nome_normalizado` varchar(255) NOT NULL,
+  `id_categoria` int DEFAULT NULL,
+  `id_subcategoria` int DEFAULT NULL,
+  `criado_em` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `atualizado_em` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_mapa_categorias_erp_nome` (`nome_normalizado`),
+  KEY `idx_mapa_categorias_erp_pendente` (`id_categoria`),
+  KEY `fk_mapa_categorias_erp_sub` (`id_subcategoria`),
+  CONSTRAINT `fk_mapa_categorias_erp_categoria` FOREIGN KEY (`id_categoria`) REFERENCES `categorias` (`id_categoria`) ON DELETE SET NULL,
+  CONSTRAINT `fk_mapa_categorias_erp_sub` FOREIGN KEY (`id_subcategoria`) REFERENCES `categorias` (`id_categoria`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE `mapa_fabricantes` (
+  `id` int NOT NULL AUTO_INCREMENT,
+  `nome_erp` varchar(255) NOT NULL,
+  `nome_normalizado` varchar(255) NOT NULL,
+  `id_marca` int DEFAULT NULL,
+  `criado_em` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `atualizado_em` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_mapa_fabricantes_nome` (`nome_normalizado`),
+  KEY `idx_mapa_fabricantes_pendente` (`id_marca`),
+  CONSTRAINT `fk_mapa_fabricantes_marca` FOREIGN KEY (`id_marca`) REFERENCES `marcas` (`id_marca`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE `mapa_marcas_nome` (
+  `id` int NOT NULL AUTO_INCREMENT,
+  `palavra` varchar(60) NOT NULL,
+  `nome_normalizado` varchar(60) NOT NULL,
+  `id_marca` int NOT NULL,
+  `prioridade` int NOT NULL DEFAULT '0',
+  `ativo` tinyint(1) NOT NULL DEFAULT '1',
+  `criado_em` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `atualizado_em` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_mapa_marcas_nome_palavra` (`nome_normalizado`),
+  KEY `idx_mapa_marcas_nome_marca` (`id_marca`),
+  CONSTRAINT `fk_mapa_marcas_nome_marca` FOREIGN KEY (`id_marca`) REFERENCES `marcas` (`id_marca`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 CREATE TABLE `marcas` (
@@ -245,6 +343,23 @@ CREATE TABLE `notas_cliente` (
   CONSTRAINT `fk_notas_cliente_cliente` FOREIGN KEY (`id_cliente`) REFERENCES `usuarios` (`id_usuario`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
+CREATE TABLE `notificacoes_cliente` (
+  `id_notificacao` int NOT NULL AUTO_INCREMENT,
+  `id_usuario` int NOT NULL,
+  `id_pedido` int NOT NULL,
+  `tipo` enum('status_pedido') NOT NULL DEFAULT 'status_pedido',
+  `titulo` varchar(120) NOT NULL,
+  `mensagem` varchar(500) NOT NULL,
+  `lida_em` datetime DEFAULT NULL,
+  `criado_em` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id_notificacao`),
+  KEY `idx_notificacoes_usuario_data` (`id_usuario`,`criado_em`),
+  KEY `idx_notificacoes_usuario_lida` (`id_usuario`,`lida_em`),
+  KEY `idx_notificacoes_pedido` (`id_pedido`),
+  CONSTRAINT `fk_notificacoes_pedido` FOREIGN KEY (`id_pedido`) REFERENCES `pedidos` (`id_pedido`) ON DELETE CASCADE,
+  CONSTRAINT `fk_notificacoes_usuario` FOREIGN KEY (`id_usuario`) REFERENCES `usuarios` (`id_usuario`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
 CREATE TABLE `pedido_historico` (
   `id_historico` int NOT NULL AUTO_INCREMENT,
   `id_pedido` int NOT NULL,
@@ -275,6 +390,8 @@ CREATE TABLE `pedidos` (
   `motivo_cancelamento` varchar(500) DEFAULT NULL,
   `visto_em` datetime DEFAULT NULL,
   `visto_por` int DEFAULT NULL,
+  `cliente_avisado_em` datetime DEFAULT NULL,
+  `ultimo_status_avisado` enum('Aguardando Separação','Em Separação','Saiu para Entrega','Entregue','Cancelado') DEFAULT NULL,
   `atualizado_em` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (`id_pedido`),
   UNIQUE KEY `uq_pedidos_cliente_chave` (`id_cliente`,`chave_idempotencia`),
@@ -311,11 +428,15 @@ CREATE TABLE `pedidos_redefinicao_senha` (
 CREATE TABLE `produtos` (
   `id_produto` int NOT NULL AUTO_INCREMENT,
   `sku` varchar(40) NOT NULL,
+  `codigo_barras` varchar(14) DEFAULT NULL,
   `id_fornecedor` int DEFAULT NULL,
   `id_categoria` int DEFAULT NULL,
   `id_marca` int DEFAULT NULL,
   `nome` varchar(150) NOT NULL,
   `nome_erp` varchar(255) DEFAULT NULL,
+  `nome_manual` tinyint(1) NOT NULL DEFAULT '0' COMMENT 'Nome de exibição editado à mão: a reimportação não troca pelo nome gerado do nome do ERP',
+  `categoria_erp` varchar(255) DEFAULT NULL,
+  `fabricante_erp` varchar(255) DEFAULT NULL,
   `descricao` text,
   `destaques` json DEFAULT NULL,
   `imagem_url` varchar(2048) DEFAULT NULL,
@@ -328,10 +449,13 @@ CREATE TABLE `produtos` (
   `atualizado_em` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (`id_produto`),
   UNIQUE KEY `uk_produtos_sku` (`sku`),
+  UNIQUE KEY `uk_produtos_codigo_barras` (`codigo_barras`),
   KEY `fk_produtos_fornecedor` (`id_fornecedor`),
   KEY `idx_produtos_ativo_nome` (`ativo`,`nome`),
   KEY `fk_produtos_categoria` (`id_categoria`),
   KEY `fk_produtos_marca` (`id_marca`),
+  KEY `idx_produtos_categoria_erp` (`categoria_erp`),
+  KEY `idx_produtos_fabricante_erp` (`fabricante_erp`),
   CONSTRAINT `fk_produtos_categoria` FOREIGN KEY (`id_categoria`) REFERENCES `categorias` (`id_categoria`) ON DELETE SET NULL,
   CONSTRAINT `fk_produtos_fornecedor` FOREIGN KEY (`id_fornecedor`) REFERENCES `fornecedores` (`id_fornecedor`) ON DELETE SET NULL,
   CONSTRAINT `fk_produtos_marca` FOREIGN KEY (`id_marca`) REFERENCES `marcas` (`id_marca`) ON DELETE SET NULL,
@@ -443,4 +567,11 @@ INSERT INTO schema_migrations (versao, nome, checksum) VALUES
 ('024', 'redefinicoes_senha', 'b66ca28f2562bf5471e8fbdf08bd063d63cc7342f1f45ebbccb99a8ad5b151f3'),
 ('025', 'solicitacoes_redefinicao', '557c63db121b5a89eb1c5d404dd48cd41831a4a8c561cd1cf69eecb511af00c1'),
 ('026', 'pedidos_redefinicao_senha', '70f2becd38422876020b42eee2c7ccbcba89f8e0b40d9e9caad7cbcbf0680489'),
-('027', 'pedidos_visto', '45cf7940a4a71e3ad8837efd182e7b96b87246e3267f205afb4d5e040397fae9');
+('027', 'pedidos_visto', '45cf7940a4a71e3ad8837efd182e7b96b87246e3267f205afb4d5e040397fae9'),
+('028', 'notificacoes_cliente', 'a020c741ae41184e21e276672d8c106b6e1a493adcb429cb3ca23d4027e20232'),
+('029', 'indice_itens_produto', 'b5cbef6f88f7829a7b82c785ea33fb6539199794100ec3af57d566026f5ac0a7'),
+('030', 'codigo_barras_origem_erp', '3c09cf5950c3333f78f58684717fd6e1489debb62b73b7d97173a97ed1556b53'),
+('031', 'mapas_erp', 'c5774406c79cd6640b769d95daa5647712b303ea42a7a82c23b11761ff3aa928'),
+('032', 'importacoes_lote', '24c71141213eeceae39a5506008195a10faaca2269a37713b545331f48f0652b'),
+('033', 'mapa_marcas_nome', '9d5db7450282701ed7fd6b1cb78f005b349f0633ae1ba462d329676efdca06f8'),
+('034', 'nome_manual', 'c7e720b8dc17b1b8ad265a3bf7f057a2771d58f83d794b4aea324576782efc68');

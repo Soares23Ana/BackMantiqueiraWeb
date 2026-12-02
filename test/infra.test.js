@@ -44,7 +44,7 @@ describe('variáveis de ambiente', () => {
         assert.equal(validarAmbiente({ ...base, LIMITE_GLOBAL: '900' }).config.limites.global, 900);
         assert.deepEqual(validarAmbiente({ ...base, LIMITE_GLOBAL: '0' }).erros, ['LIMITE_GLOBAL deve ser um inteiro maior que zero.']);
         // Os limites estritos de login e cadastro não mudam.
-        assert.deepEqual(validarAmbiente(base).config.limites, { global: 600, login: 10, cadastro: 10 });
+        assert.deepEqual(validarAmbiente(base).config.limites, { global: 600, login: 10, cadastro: 10, loginIdentificador: 10, loginIp: 100 });
     });
 
     test('nos testes só aceita banco com sufixo _test', () => {

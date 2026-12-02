@@ -6,6 +6,7 @@ const { executarComTrava } = require('../lib/travaMysql');
 const { processarPastaComTrava } = require('../servicos/sincronizacao');
 const { limparEventosAntigos } = require('../servicos/eventos');
 const { limparRedefinicoesAntigas } = require('../servicos/redefinicaoSenha');
+const { limparImportacoes } = require('../servicos/importacaoCompleta');
 
 const FUSO = 'America/Sao_Paulo';
 // Quantas falhas seguidas (ou intervalos sem rodar) deixam o status geral como "degradado".
@@ -41,6 +42,12 @@ const DEFINICOES = [
         expressao: '0 3 * * *',
         descricao: '3h: apaga eventos de uso com mais de 12 meses e links de redefinição de senha expirados ou usados há mais de 7 dias; pedidos de nova senha pendentes há mais de 7 dias viram expirados e os resolvidos há mais de 30 dias são apagados.',
         executar: async () => ({ ...(await limparEventosAntigos()), redefinicoes_senha: await limparRedefinicoesAntigas() })
+    },
+    {
+        nome: 'limpeza-importacoes',
+        expressao: '15 * * * *',
+        descricao: 'De hora em hora (min 15): prévias da importação completa com mais de 24 h viram canceladas e os arquivos temporários (planilha e ZIP) são apagados; lotes presos em processamento há mais de 6 h viram falha.',
+        executar: () => limparImportacoes()
     }
 ];
 
