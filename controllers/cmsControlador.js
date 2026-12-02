@@ -8,6 +8,7 @@ const { gerarSlug } = require('../lib/texto');
 const { lerDataHora } = require('../lib/datas');
 const { validarDestino, resolverDestinos } = require('../servicos/destinos');
 const { registrarAuditoria, instantaneo } = require('../servicos/auditoria');
+const paginaInicial = require('../servicos/paginaInicial');
 
 const CAMPOS_BANNER = ['titulo', 'tipo_destino', 'id_destino', 'link', 'imagem_url', 'ordem', 'ativo', 'inicio_em', 'fim_em'];
 // Bloco de conteúdo na trilha: o pop-up traz também imagem, destino e janela (guardados em "dados").
@@ -198,8 +199,12 @@ async function reordenarBanners(req, res) {
 // O pop-up (chave reservada) tem rota própria; no público, só aparece em GET /cms/popup.
 const CHAVE_POPUP = 'popup';
 
-async function apresentarBloco(bloco) {
+async function apresentarBloco(bloco, { publico = false } = {}) {
     const { dados, ...base } = bloco.toJSON();
+    // Página inicial: o conteúdo é o objeto JSON validado (com o destino do botão resolvido); sem título solto.
+    if (paginaInicial.ehChaveHome(bloco.chave)) {
+        return { chave: base.chave, ativo: base.ativo, atualizado_em: base.atualizado_em, conteudo: await paginaInicial.apresentarConteudoHome(bloco.chave, dados, { publico }) };
+    }
     if (bloco.chave !== CHAVE_POPUP) return base;
     const extras = dados || {};
     const [destino] = await resolverDestinos([extras]);
@@ -212,13 +217,72 @@ async function apresentarBloco(bloco) {
     };
 }
 
+// Visitante e cliente: só os blocos ativos da página inicial (home.*), com cache curto; nada de blocos internos.
+// A equipe vê todos (inclusive inativos e o pop-up), sem cache.
 async function listarBlocos(req, res) {
-    const equipe = ehEquipe(req.usuario);
-    const blocos = await BlocoCms.findAll({
-        where: equipe ? {} : { ativo: true, chave: { [Op.ne]: CHAVE_POPUP } },
-        order: [['chave', 'ASC']]
+    if (ehEquipe(req.usuario)) {
+        const blocos = await BlocoCms.findAll({ order: [['chave', 'ASC']] });
+        res.set('Cache-Control', 'no-store');
+        return res.status(200).json({ blocos: await Promise.all(blocos.map(apresentarBloco)) });
+    }
+    let corpo = paginaInicial.lerCache();
+    if (!corpo) {
+        const blocos = await BlocoCms.findAll({
+            where: { ativo: true, chave: { [Op.in]: paginaInicial.CHAVES_HOME } },
+            order: [['chave', 'ASC']]
+        });
+        corpo = { blocos: await Promise.all(blocos.map((bloco) => apresentarBloco(bloco, { publico: true }))) };
+        paginaInicial.gravarCache(corpo);
+    }
+    res.set('Cache-Control', `public, max-age=${paginaInicial.TTL_CACHE_MS / 1000}`);
+    return res.status(200).json(corpo);
+}
+
+// POST /cms/imagens (equipe, multipart "arquivo"): grava uma imagem para a página inicial e devolve { url }.
+// A URL é a que os blocos home.* aceitam em "imagens".
+async function enviarImagemCms(req, res) {
+    if (!req.file) {
+        throw new ErroApi(422, 'VALIDACAO', 'O arquivo de imagem é obrigatório (campo "arquivo").', [{ campo: 'arquivo', mensagem: 'O arquivo de imagem é obrigatório.' }]);
+    }
+    const url = urlDoUpload(req.file.filename);
+    await registrarAuditoria({ usuario: req.usuario, acao: 'bloco.imagem_enviar', entidade: 'bloco_cms', idEntidade: 'imagens', depois: { url } });
+    return res.status(201).json({ url });
+}
+
+// Apaga do disco as imagens que saíram de um bloco home.* e não são usadas por nenhum outro.
+async function removerImagensSemUso(anteriores) {
+    if (anteriores.length === 0) return;
+    const emUso = await paginaInicial.imagensEmUso(anteriores);
+    for (const url of anteriores) {
+        if (!emUso.has(url)) await removerUploadPorUrl(url);
+    }
+}
+
+// PUT /cms/blocos/home.* { conteudo: {...}, ativo? } (equipe): cria ou substitui um bloco da página inicial.
+async function salvarBlocoHome(req, res, chave) {
+    if (!paginaInicial.CHAVES_HOME.includes(chave)) {
+        throw new ErroApi(422, 'VALIDACAO', `Chave desconhecida da página inicial. Use: ${paginaInicial.CHAVES_HOME.join(', ')}.`,
+            [{ campo: 'chave', mensagem: `Use: ${paginaInicial.CHAVES_HOME.join(', ')}.` }]);
+    }
+    const corpo = req.body || {};
+    const extras = Object.keys(corpo).filter((campo) => !['conteudo', 'ativo'].includes(campo));
+    if (extras.length > 0) {
+        throw new ErroApi(422, 'VALIDACAO', `Campo não permitido: ${extras[0]}.`, extras.map((campo) => ({ campo, mensagem: `Campo não permitido: ${campo}.` })));
+    }
+    if (corpo.ativo !== undefined && typeof corpo.ativo !== 'boolean') {
+        throw new ErroApi(422, 'VALIDACAO', 'O campo ativo deve ser true ou false.', [{ campo: 'ativo', mensagem: 'O campo ativo deve ser true ou false.' }]);
+    }
+    const dados = await paginaInicial.validarConteudoHome(chave, corpo.conteudo);
+    const existente = await BlocoCms.findOne({ where: { chave } });
+    await BlocoCms.upsert({ chave, titulo: dados.titulo || null, conteudo: JSON.stringify(dados), dados, ativo: corpo.ativo ?? true });
+    paginaInicial.invalidarCache();
+    const bloco = await BlocoCms.findOne({ where: { chave } });
+    await removerImagensSemUso(paginaInicial.imagensDe(existente && existente.dados).filter((url) => !paginaInicial.imagensDe(dados).includes(url)));
+    await registrarAuditoria({
+        usuario: req.usuario, acao: 'bloco.salvar', entidade: 'bloco_cms', idEntidade: chave,
+        ...(existente ? { antes: { ativo: existente.ativo, ...(existente.dados || {}) } } : {}), depois: { ativo: bloco.ativo, ...dados }
     });
-    return res.status(200).json({ blocos: await Promise.all(blocos.map(apresentarBloco)) });
+    return res.status(200).json({ mensagem: 'Bloco de conteúdo salvo.', bloco: await apresentarBloco(bloco) });
 }
 
 // GET /cms/popup (público): o pop-up ativo e dentro da janela de datas, ou { popup: null }.
@@ -322,11 +386,15 @@ async function obterBloco(req, res) {
     if (!bloco || ((!bloco.ativo || bloco.chave === CHAVE_POPUP) && !ehEquipe(req.usuario))) {
         throw new ErroApi(404, 'NAO_ENCONTRADO', 'Bloco de conteúdo não encontrado.');
     }
-    return res.status(200).json({ bloco: await apresentarBloco(bloco) });
+    if (!ehEquipe(req.usuario) && paginaInicial.ehChaveHome(bloco.chave)) {
+        res.set("Cache-Control", `public, max-age=${paginaInicial.TTL_CACHE_MS / 1000}`);
+    }
+    return res.status(200).json({ bloco: await apresentarBloco(bloco, { publico: !ehEquipe(req.usuario) }) });
 }
 
 // PUT /cms/blocos/:chave { titulo?, conteudo, ativo? } (equipe): cria ou substitui o bloco.
 async function salvarBloco(req, res) {
+    if (paginaInicial.ehChaveHome(req.params.chave)) return salvarBlocoHome(req, res, req.params.chave);
     const chave = gerarSlug(req.params.chave).slice(0, 60);
     if (!chave || chave !== req.params.chave) {
         throw new ErroApi(422, 'VALIDACAO', 'A chave deve ter só letras minúsculas, números e hífens (ex.: politica-de-entrega).');
@@ -355,6 +423,7 @@ async function salvarBloco(req, res) {
         conteudo: corpo.conteudo,
         ativo: corpo.ativo ?? true
     });
+    paginaInicial.invalidarCache();
     // No MySQL o upsert não devolve o registro completo (id, atualizado_em); lê de novo.
     const bloco = await BlocoCms.findOne({ where: { chave } });
     await registrarAuditoria({
@@ -381,6 +450,7 @@ async function alterarAtivoBloco(req, res) {
     }
     const ativoAntes = bloco.ativo;
     await bloco.update({ ativo: corpo.ativo });
+    paginaInicial.invalidarCache();
     const { entidade, prefixo } = auditoriaBloco(bloco.chave);
     await registrarAuditoria({
         usuario: req.usuario, acao: `${prefixo}.${corpo.ativo ? 'ativar' : 'desativar'}`, entidade, idEntidade: bloco.chave,
@@ -395,15 +465,20 @@ async function excluirBloco(req, res) {
         throw new ErroApi(404, 'NAO_ENCONTRADO', 'Bloco de conteúdo não encontrado.');
     }
     await bloco.destroy();
+    paginaInicial.invalidarCache();
     await removerUploadDoBanner(bloco.dados && bloco.dados.imagem_url);
+    const ehHome = paginaInicial.ehChaveHome(bloco.chave);
+    if (ehHome) await removerImagensSemUso(paginaInicial.imagensDe(bloco.dados));
     const { entidade, prefixo } = auditoriaBloco(bloco.chave);
     await registrarAuditoria({
-        usuario: req.usuario, acao: `${prefixo}.excluir`, entidade, idEntidade: bloco.chave, antes: snapBloco(bloco)
+        usuario: req.usuario, acao: `${prefixo}.excluir`, entidade, idEntidade: bloco.chave,
+        antes: ehHome ? { ativo: bloco.ativo, ...(bloco.dados || {}) } : snapBloco(bloco)
     });
     return res.status(200).json({ mensagem: 'Bloco de conteúdo excluído.' });
 }
 
 module.exports = {
+    enviarImagemCms,
     listarBanners,
     listarTodosBanners,
     salvarBanner,

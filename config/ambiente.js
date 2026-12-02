@@ -77,6 +77,25 @@ function validarAmbiente(env) {
     if (!(limiteLogin >= 1) || !(limiteCadastro >= 1)) {
         erros.push('LOGIN_LIMITE e CADASTRO_LIMITE devem ser inteiros maiores que zero.');
     }
+    // Falhas de login por identificador (CNPJ ou e-mail informado) a cada 15 min, de qualquer IP.
+    const limiteLoginIdentificador = inteiro(env.LOGIN_LIMITE_IDENTIFICADOR, 10);
+    if (!(limiteLoginIdentificador >= 1)) {
+        erros.push('LOGIN_LIMITE_IDENTIFICADOR deve ser um inteiro maior que zero.');
+    }
+    // Falhas de login por IP somando todos os identificadores (trava larga contra quem testa muitos CNPJs de um IP;
+    // alta o bastante para vários clientes atrás do mesmo IP). LOGIN_LIMITE conta o par IP + identificador.
+    const limiteLoginIp = inteiro(env.LOGIN_LIMITE_IP, 100);
+    if (!(limiteLoginIp >= 1)) {
+        erros.push('LOGIN_LIMITE_IP deve ser um inteiro maior que zero.');
+    }
+
+    // Provedor automático de WhatsApp para os avisos de status. Hoje só "nenhum" (o aviso é semiautomático:
+    // a equipe abre o wa.me com a mensagem pronta). Ponto de extensão em servicos/notificacoes.js.
+    const PROVEDORES_WHATSAPP = ['nenhum'];
+    const whatsappProvider = (env.WHATSAPP_PROVIDER || 'nenhum').trim().toLowerCase();
+    if (!PROVEDORES_WHATSAPP.includes(whatsappProvider)) {
+        erros.push(`WHATSAPP_PROVIDER deve ser um destes: ${PROVEDORES_WHATSAPP.join(', ')} (o envio automático ainda não foi implementado).`);
+    }
     // Nos testes automatizados, centenas de requisições saem do mesmo IP em segundos.
     const limiteGlobal = inteiro(env.LIMITE_GLOBAL, teste ? 10000 : 600);
     if (!(limiteGlobal >= 1)) {
@@ -161,8 +180,13 @@ function validarAmbiente(env) {
             validarCnpjReceita: env.VALIDAR_CNPJ_RECEITA ? env.VALIDAR_CNPJ_RECEITA === 'true' : producao,
             origensCors,
             limiteJson: env.JSON_LIMIT || '200kb',
-            // Por IP: requisições por minuto em /api/v1, tentativas de login com falha a cada 15 min e cadastros por hora.
-            limites: { global: limiteGlobal, login: limiteLogin, cadastro: limiteCadastro },
+            // Requisições por minuto em /api/v1 (por IP); falhas de login a cada 15 min por par IP + identificador (login),
+            // por identificador (loginIdentificador) e por IP (loginIp); cadastros por hora (por IP).
+            limites: {
+                global: limiteGlobal, login: limiteLogin, cadastro: limiteCadastro,
+                loginIdentificador: limiteLoginIdentificador, loginIp: limiteLoginIp
+            },
+            whatsappProvider,
             pedidoSenha: { limiteIp: pedidoSenhaIp, limiteCnpj: pedidoSenhaCnpj },
             siteUrl,
             redefinicaoSenhaMinutos,

@@ -67,6 +67,15 @@ const Pedido = sequelize.define('Pedido', {
         type: DataTypes.INTEGER,
         allowNull: true
     },
+    // Aviso semiautomático pelo WhatsApp (POST /pedidos/:id/avisar-cliente): quando e em qual status.
+    cliente_avisado_em: {
+        type: DataTypes.DATE,
+        allowNull: true
+    },
+    ultimo_status_avisado: {
+        type: DataTypes.ENUM(...STATUS_PEDIDO),
+        allowNull: true
+    },
     atualizado_em: {
         type: DataTypes.DATE,
         allowNull: false,

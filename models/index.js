@@ -22,7 +22,22 @@ const NotaCliente = require('./NotaCliente');
 const Auditoria = require('./Auditoria');
 const RedefinicaoSenha = require('./RedefinicaoSenha');
 const PedidoRedefinicaoSenha = require('./PedidoRedefinicaoSenha');
+const NotificacaoCliente = require('./NotificacaoCliente');
+const MapaCategoriaErp = require('./MapaCategoriaErp');
+const MapaFabricante = require('./MapaFabricante');
+const MapaMarcaNome = require('./MapaMarcaNome');
+const Abreviacao = require('./Abreviacao');
+const ImportacaoLote = require('./ImportacaoLote');
+const ImportacaoItem = require('./ImportacaoItem');
 
+MapaCategoriaErp.belongsTo(Categoria, { foreignKey: 'id_categoria', as: 'categoria' });
+MapaCategoriaErp.belongsTo(Categoria, { foreignKey: 'id_subcategoria', as: 'subcategoria' });
+MapaFabricante.belongsTo(Marca, { foreignKey: 'id_marca', as: 'marca' });
+MapaMarcaNome.belongsTo(Marca, { foreignKey: 'id_marca', as: 'marca' });
+ImportacaoLote.belongsTo(Usuario, { foreignKey: 'id_usuario', as: 'usuario' });
+ImportacaoLote.hasMany(ImportacaoItem, { foreignKey: 'id_importacao', as: 'itens' });
+
+NotificacaoCliente.belongsTo(Pedido, { foreignKey: 'id_pedido', as: 'pedido' });
 Usuario.hasOne(Carrinho, { foreignKey: 'id_usuario', as: 'carrinho' });
 Carrinho.belongsTo(Usuario, { foreignKey: 'id_usuario', as: 'usuario' });
 NotaCliente.belongsTo(Usuario, { foreignKey: 'id_autor', as: 'autor' });
@@ -164,5 +179,12 @@ module.exports = {
     NotaCliente,
     Auditoria,
     RedefinicaoSenha,
-    PedidoRedefinicaoSenha
+    PedidoRedefinicaoSenha,
+    NotificacaoCliente,
+    MapaCategoriaErp,
+    MapaFabricante,
+    MapaMarcaNome,
+    Abreviacao,
+    ImportacaoLote,
+    ImportacaoItem
 };

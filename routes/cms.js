@@ -4,7 +4,7 @@ const cmsControlador = require('../controllers/cmsControlador');
 const autenticarToken = require('../middlewares/authMiddleware');
 const { autenticacaoOpcional } = require('../middlewares/authMiddleware');
 const { exigirEquipe } = require('../middlewares/roleMiddleware');
-const { receberImagem, verificarConteudoImagem } = require('../middlewares/uploadImagem');
+const { receberImagem, verificarConteudoImagem, receberImagemCms } = require('../middlewares/uploadImagem');
 
 const equipe = [autenticarToken, exigirEquipe];
 const comImagem = [receberImagem, verificarConteudoImagem];
@@ -15,6 +15,9 @@ router.get('/popup', cmsControlador.obterPopup);
 router.get('/todos', ...equipe, cmsControlador.listarTodosBanners);
 router.put('/ordem', ...equipe, cmsControlador.reordenarBanners);
 router.post('/', ...equipe, ...comImagem, cmsControlador.salvarBanner);
+
+// Imagens da página inicial (multipart "arquivo": JPG, PNG ou WEBP até 2 MB) -> { url }
+router.post('/imagens', ...equipe, receberImagemCms, verificarConteudoImagem, cmsControlador.enviarImagemCms);
 
 // Blocos de conteúdo (antes de "/:id")
 router.get('/blocos', autenticacaoOpcional, cmsControlador.listarBlocos);

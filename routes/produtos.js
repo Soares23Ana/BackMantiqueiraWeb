@@ -23,6 +23,8 @@ router.post('/importar', ...gestao, receberPlanilha, importacaoControlador.impor
 router.post('/imagens/lote', ...gestao, receberZip, produtoControlador.enviarImagensEmLote);
 router.get('/importacoes', ...gestao, importacaoControlador.listar);
 router.get('/importacoes/:id', ...gestao, importacaoControlador.obter);
+// Fila de fotos: produtos sem imagem (antes de "/:id").
+router.get('/sem-foto', ...gestao, produtoControlador.listarSemFoto);
 
 router.get('/:id', autenticacaoOpcional, produtoControlador.obter);
 

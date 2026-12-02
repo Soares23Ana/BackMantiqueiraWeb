@@ -13,7 +13,7 @@ const CUSTO_BCRYPT = 12;
 // Hash de uma senha qualquer, com o mesmo custo dos reais: quando o usuário não existe, a comparação
 // é feita contra ele para a resposta levar o mesmo tempo (não revela quais e-mails/CNPJs existem).
 const HASH_FALSO = bcrypt.hashSync('senha-que-nunca-confere', CUSTO_BCRYPT);
-const credenciaisInvalidas = () => new ErroApi(401, 'CREDENCIAIS_INVALIDAS', 'Credenciais inválidas.');
+const credenciaisInvalidas = () => new ErroApi(401, 'CREDENCIAIS_INVALIDAS', 'CNPJ ou senha incorretos.');
 
 function gerarToken(usuario) {
     return jwt.sign({
@@ -100,7 +100,8 @@ function criterioDeBusca(identificador) {
 /**
  * POST /auth/login { identificador, senha }.
  * Qualquer falha (formato, usuário inexistente, perfil errado, senha errada, inativo) gera a mesma
- * resposta 401 "Credenciais inválidas", sempre depois de uma comparação bcrypt.
+ * resposta 401 "CNPJ ou senha incorretos." (também para e-mail da equipe: a mensagem nunca cita e-mail),
+ * sempre depois de uma comparação bcrypt.
  */
 async function autenticar(req, res) {
     const { identificador, senha } = req.body || {};

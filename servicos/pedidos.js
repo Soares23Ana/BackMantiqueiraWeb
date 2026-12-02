@@ -1,11 +1,12 @@
 const { Op, UniqueConstraintError } = require('sequelize');
 const sequelize = require('../db/conn');
-const { Produto, Pedido, ItemPedido, Endereco, PedidoHistorico, Carrinho } = require('../models');
-const logger = require('../lib/logger');
+const { Produto, Pedido, ItemPedido, Endereco, PedidoHistorico, Carrinho, Usuario } = require('../models');
 const { ErroApi } = require('../lib/erros');
 const { ehEquipe } = require('../lib/perfis');
+const { datasDeEntrega, hojeEmSaoPaulo, diaMes } = require('../lib/feriados');
 const { alterarEstoque, disponibilidade } = require('./estoque');
 const { registrarAuditoria } = require('./auditoria');
+const { notificarStatusPedido, montarAvisoWhatsapp } = require('./notificacoes');
 
 // Fluxo operacional: cada status só avança para o próximo.
 const PROXIMO_STATUS = {
@@ -34,29 +35,49 @@ async function registrarHistorico(pedido, statusAnterior, { idUsuario, observaca
     }, { transaction: transacao });
 }
 
-// Simula a notificação ao cliente; o envio real ficou fora do escopo.
-function notificar(pedido) {
-    logger.info('[NOTIFICAÇÃO AUTOMÁTICA] Status do pedido atualizado.', {
-        id_pedido: pedido.id_pedido,
-        status: pedido.status
-    });
+/**
+ * Avisa o cliente da mudança de status: grava a notificação no site na MESMA transação da mudança
+ * (servicos/notificacoes.js). O envio automático por WhatsApp, se um dia houver provedor, acontece depois do commit.
+ */
+function notificar(pedido, transacao) {
+    return notificarStatusPedido(pedido, transacao);
 }
 
-function hojeEmSaoPaulo() {
-    return new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString().slice(0, 10);
+// Pedido "parado": nestes status há mais horas que a configuração horas_pedido_parado, contando da última mudança.
+const STATUS_PARAVEIS = ['Aguardando Separação', 'Em Separação'];
+
+/**
+ * Expressão SQL (booleana) de "pedido parado" para a tabela de pedidos com o apelido informado. A última mudança de
+ * status é o registro mais novo de pedido_historico (índice idx_historico_pedido); sem histórico, a data do pedido.
+ */
+function sqlPedidoParado(apelido, horas) {
+    const corte = sequelize.escape(new Date(Date.now() - horas * 60 * 60 * 1000));
+    const status = STATUS_PARAVEIS.map((valor) => sequelize.escape(valor)).join(', ');
+    return `(${apelido}.status IN (${status}) AND COALESCE(
+        (SELECT MAX(h.criado_em) FROM pedido_historico h WHERE h.id_pedido = ${apelido}.id_pedido),
+        ${apelido}.data_pedido) < ${corte})`;
 }
 
-function somarDias(dataIso, dias) {
-    const data = new Date(`${dataIso}T12:00:00Z`);
-    data.setUTCDate(data.getUTCDate() + dias);
-    return data.toISOString().slice(0, 10);
+async function lerHorasPedidoParado() {
+    return require('./configuracoes').obterNumero('horas_pedido_parado');
 }
 
 /**
- * Valida o corpo do checkout. Itens repetidos são somados.
+ * Datas de entrega que o cliente pode escolher: dias úteis (sem fim de semana nem feriado nacional) a partir do
+ * prazo mínimo (configuração prazo_minimo_dias_uteis) até 90 dias depois de hoje (horário de São Paulo).
+ */
+async function obterDatasEntrega() {
+    const prazo = await require('./configuracoes').obterNumero('prazo_minimo_dias_uteis');
+    const { primeira, ultima, datas } = datasDeEntrega({ hoje: hojeEmSaoPaulo(), prazoMinimoDiasUteis: prazo, janelaDias: 90 });
+    return { prazo_minimo_dias_uteis: prazo, primeira_data: primeira, ultima_data: ultima, datas };
+}
+
+/**
+ * Valida o corpo do checkout. Itens repetidos são somados. "datasEntrega" é o resultado de obterDatasEntrega(),
+ * necessário só quando o corpo traz data_entrega_desejada.
  * Retorna { itens, idEndereco, observacao, dataEntregaDesejada }.
  */
-function validarCheckout(corpo) {
+function validarCheckout(corpo, datasEntrega = null) {
     if (!corpo || typeof corpo !== 'object' || Array.isArray(corpo)) {
         throw new ErroApi(400, 'REQUISICAO_INVALIDA', 'O corpo da requisição deve ser um objeto.');
     }
@@ -103,14 +124,18 @@ function validarCheckout(corpo) {
     let dataEntregaDesejada = null;
     if (corpo.data_entrega_desejada !== undefined && corpo.data_entrega_desejada !== null) {
         const valor = corpo.data_entrega_desejada;
-        const hoje = hojeEmSaoPaulo();
         const valida = typeof valor === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(valor) &&
             !Number.isNaN(Date.parse(`${valor}T00:00:00Z`)) &&
             new Date(`${valor}T00:00:00Z`).toISOString().slice(0, 10) === valor;
         if (!valida) {
             erros.push({ campo: 'data_entrega_desejada', mensagem: 'Use o formato AAAA-MM-DD.' });
-        } else if (valor <= hoje || valor > somarDias(hoje, 90)) {
-            erros.push({ campo: 'data_entrega_desejada', mensagem: 'A data de entrega desejada deve estar entre amanhã e os próximos 90 dias.' });
+        } else if (!datasEntrega || !datasEntrega.datas.includes(valor)) {
+            // Só os dias úteis de GET /pedidos/datas-entrega: a partir do prazo mínimo, sem fim de semana nem feriado.
+            const primeira = datasEntrega && datasEntrega.primeira_data ? datasEntrega.primeira_data : hojeEmSaoPaulo();
+            const mensagem = datasEntrega && datasEntrega.ultima_data && valor > datasEntrega.ultima_data
+                ? `Escolha uma data de entrega até ${diaMes(datasEntrega.ultima_data)}.`
+                : `Escolha um dia útil a partir de ${diaMes(primeira)}.`;
+            erros.push({ campo: 'data_entrega_desejada', mensagem });
         } else {
             dataEntregaDesejada = valor;
         }
@@ -141,10 +166,18 @@ async function resolverEndereco(idCliente, idEndereco, transacao) {
     return copia;
 }
 
+// Texto de cada motivo do 409 ITENS_INDISPONIVEIS. Nenhum cita a quantidade em estoque.
+const MENSAGEM_ITEM = {
+    produto_inexistente: () => 'Este produto não está mais no catálogo. Remova-o do pedido.',
+    produto_inativo: () => 'Este produto não está mais à venda. Remova-o do pedido.',
+    multiplo_de_venda: (multiplo) => `Este produto é vendido em múltiplos de ${multiplo} unidades. Ajuste a quantidade.`,
+    estoque_insuficiente: () => 'Não temos essa quantidade disponível agora. Reduza a quantidade ou fale com a equipe.'
+};
+
 /**
  * Verifica todos os itens de uma vez e devolve a lista de problemas
  * (produto inexistente, inativo, fora do múltiplo de venda ou sem estoque suficiente).
- * Nunca revela a quantidade em estoque: só o motivo e a disponibilidade.
+ * Nunca revela a quantidade em estoque: só o motivo, a disponibilidade e a mensagem do motivo.
  */
 function verificarItens(itens, produtosPorId) {
     const problemas = [];
@@ -152,7 +185,7 @@ function verificarItens(itens, produtosPorId) {
         const produto = produtosPorId.get(item.id_produto);
         const base = { id_produto: item.id_produto, solicitado: item.quantidade };
         if (!produto) {
-            problemas.push({ ...base, disponibilidade: 'indisponivel', motivo: 'produto_inexistente' });
+            problemas.push({ ...base, disponibilidade: 'indisponivel', motivo: 'produto_inexistente', mensagem: MENSAGEM_ITEM.produto_inexistente() });
             continue;
         }
         const multiplo = Math.max(produto.multiplo_venda, 1);
@@ -163,13 +196,11 @@ function verificarItens(itens, produtosPorId) {
             multiplo_venda: multiplo,
             disponibilidade: produto.ativo ? disponibilidade(produto) : 'indisponivel'
         };
-        if (!produto.ativo) {
-            problemas.push({ ...detalhe, motivo: 'produto_inativo' });
-        } else if (item.quantidade % multiplo !== 0) {
-            problemas.push({ ...detalhe, motivo: 'multiplo_de_venda' });
-        } else if (item.quantidade > produto.quantidade_estoque) {
-            problemas.push({ ...detalhe, motivo: 'estoque_insuficiente' });
-        }
+        let motivo = null;
+        if (!produto.ativo) motivo = 'produto_inativo';
+        else if (item.quantidade % multiplo !== 0) motivo = 'multiplo_de_venda';
+        else if (item.quantidade > produto.quantidade_estoque) motivo = 'estoque_insuficiente';
+        if (motivo) problemas.push({ ...detalhe, motivo, mensagem: MENSAGEM_ITEM[motivo](multiplo) });
     }
     return problemas;
 }
@@ -202,7 +233,9 @@ async function criarPedido(idCliente, corpo, { chaveIdempotencia = null } = {}) 
         const existente = await buscarPorChave(idCliente, chaveIdempotencia);
         if (existente) return { pedido: existente, repetido: true };
     }
-    const { itens, idEndereco, observacao, dataEntregaDesejada } = validarCheckout(corpo);
+    const temData = Boolean(corpo) && typeof corpo === 'object' &&
+        corpo.data_entrega_desejada !== undefined && corpo.data_entrega_desejada !== null;
+    const { itens, idEndereco, observacao, dataEntregaDesejada } = validarCheckout(corpo, temData ? await obterDatasEntrega() : null);
 
     try {
         const pedido = await gravarPedido(idCliente, { itens, idEndereco, observacao, dataEntregaDesejada, chaveIdempotencia });
@@ -306,6 +339,7 @@ async function avancarStatus(idPedido, novoStatus, usuario, observacao = null) {
             data_entrega: novoStatus === 'Entregue' ? new Date() : atual.data_entrega
         }, { transaction: transacao });
         await registrarHistorico(atual, anterior, { idUsuario: usuario.id, observacao, transacao });
+        await notificar(atual, transacao);
         statusAnterior = anterior;
         return atual;
     });
@@ -318,7 +352,6 @@ async function avancarStatus(idPedido, novoStatus, usuario, observacao = null) {
         depois: { status: pedido.status },
         ...(observacao && { detalhe: { observacao } })
     });
-    notificar(pedido);
     return pedido;
 }
 
@@ -368,6 +401,7 @@ async function cancelarPedido(idPedido, usuario, motivo) {
             ...(usuario.tipo !== 'cliente' && { id_funcionario: usuario.id })
         }, { transaction: transacao });
         await registrarHistorico(atual, anterior, { idUsuario: usuario.id, observacao: motivo, transacao });
+        await notificar(atual, transacao);
         statusAnterior = anterior;
         return atual;
     });
@@ -380,12 +414,44 @@ async function cancelarPedido(idPedido, usuario, motivo) {
         depois: { status: 'Cancelado' },
         detalhe: { motivo }
     });
-    notificar(pedido);
     return pedido;
+}
+
+/**
+ * Aviso semiautomático pelo WhatsApp (equipe): monta telefone, mensagem do status ATUAL e link wa.me, grava
+ * cliente_avisado_em e ultimo_status_avisado (sem mexer em atualizado_em) e registra a auditoria pedido.cliente_avisado.
+ * Cliente sem telefone válido: 422 TELEFONE_INVALIDO e nada é gravado. Conta como "agir sobre o pedido": marca visto.
+ */
+async function avisarCliente(idPedido, usuario) {
+    const pedido = await Pedido.findByPk(idPedido, {
+        include: [{ model: Usuario, as: 'cliente', attributes: ['id_usuario', 'nome', 'razao_social', 'telefone'] }]
+    });
+    if (!pedido) {
+        throw new ErroApi(404, 'PEDIDO_NAO_ENCONTRADO', 'Pedido não encontrado.');
+    }
+    const aviso = montarAvisoWhatsapp(pedido, pedido.cliente);
+    await Pedido.update(
+        { cliente_avisado_em: new Date(), ultimo_status_avisado: pedido.status },
+        { where: { id_pedido: pedido.id_pedido }, silent: true }
+    );
+    await marcarVisto(pedido.id_pedido, usuario);
+    await registrarAuditoria({
+        usuario,
+        acao: 'pedido.cliente_avisado',
+        entidade: 'pedido',
+        idEntidade: pedido.id_pedido,
+        detalhe: { status: pedido.status, canal: 'whatsapp' }
+    });
+    return aviso;
 }
 
 module.exports = {
     criarPedido,
+    obterDatasEntrega,
+    avisarCliente,
+    sqlPedidoParado,
+    lerHorasPedidoParado,
+    STATUS_PARAVEIS,
     lerChaveIdempotencia,
     avancarStatus,
     cancelarPedido,

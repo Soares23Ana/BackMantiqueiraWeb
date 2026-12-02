@@ -109,6 +109,41 @@ describe('faixa de estoque', () => {
         assert.equal(resposta.body.request_id, resposta.headers['x-request-id']);
     });
 
+    test('409 estoque_insuficiente: mensagem fixa, mesmos campos de sempre e nenhum campo de estoque', async () => {
+        const resposta = await request(app).post('/api/v1/pedidos').set('Authorization', cliente.auth).send({
+            itens: [{ id_produto: produtos['F-ALTO'], quantidade: 4322 }, { id_produto: produtos['F-MEDIO'], quantidade: 4 }]
+        }).expect(409);
+        const [item] = resposta.body.detalhes;
+        assert.deepEqual(Object.keys(item).sort(),
+            ['disponibilidade', 'id_produto', 'mensagem', 'motivo', 'multiplo_venda', 'nome', 'sku', 'solicitado']);
+        assert.equal(item.motivo, 'estoque_insuficiente');
+        assert.equal(item.mensagem, 'Não temos essa quantidade disponível agora. Reduza a quantidade ou fale com a equipe.');
+        assert.equal(item.disponibilidade, 'disponivel');
+        // Nada de estoque: nem chave, nem o número 4321 em lugar nenhum do corpo (inclusive nas mensagens).
+        assert.deepEqual(vazamentos(resposta.body), []);
+        assert.doesNotMatch(JSON.stringify(resposta.body), /4321|quantidade_estoque|estoque_atual|"estoque"/);
+        // O item que cabe no estoque não aparece na lista.
+        assert.equal(resposta.body.detalhes.length, 1);
+    });
+
+    test('409: mensagens dos outros motivos também não citam estoque', async () => {
+        const { Produto } = require('../models');
+        const multiplo = await Produto.create({ sku: 'F-MULT', nome: 'Caixa', multiplo_venda: 6, quantidade_estoque: 37 });
+        const inativo = await Produto.create({ sku: 'F-INAT', nome: 'Saiu de linha', ativo: false, quantidade_estoque: 37 });
+        const resposta = await request(app).post('/api/v1/pedidos').set('Authorization', cliente.auth).send({
+            itens: [{ id_produto: multiplo.id_produto, quantidade: 4 }, { id_produto: inativo.id_produto, quantidade: 1 },
+                { id_produto: 999999, quantidade: 1 }]
+        }).expect(409);
+        const porMotivo = Object.fromEntries(resposta.body.detalhes.map((d) => [d.motivo, d.mensagem]));
+        assert.deepEqual(porMotivo, {
+            multiplo_de_venda: 'Este produto é vendido em múltiplos de 6 unidades. Ajuste a quantidade.',
+            produto_inativo: 'Este produto não está mais à venda. Remova-o do pedido.',
+            produto_inexistente: 'Este produto não está mais no catálogo. Remova-o do pedido.'
+        });
+        assert.deepEqual(vazamentos(resposta.body), []);
+        assert.doesNotMatch(JSON.stringify(resposta.body), /\b37\b/);
+    });
+
     test('repetir pedido mantém a quantidade original, marca o item e não revela o estoque', async () => {
         const { Produto } = require('../models');
         const criado = await request(app).post('/api/v1/pedidos').set('Authorization', cliente.auth)

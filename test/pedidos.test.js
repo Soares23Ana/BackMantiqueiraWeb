@@ -37,6 +37,12 @@ const mudarStatus = (auth, id, status) =>
 const cancelar = (auth, id, motivo = 'Cliente desistiu') =>
     request(app).post(`/api/v1/pedidos/${id}/cancelar`).set('Authorization', auth).send({ motivo });
 
+// Primeira data de entrega aceita (dia útil a partir do prazo mínimo), calculada como a API calcula.
+function primeiraDataEntrega() {
+    const { datasDeEntrega } = require('../lib/feriados');
+    return datasDeEntrega({ prazoMinimoDiasUteis: 2 }).primeira;
+}
+
 function amanha(dias = 1) {
     const data = new Date(Date.now() - 3 * 3600 * 1000);
     data.setUTCDate(data.getUTCDate() + dias);
@@ -75,14 +81,14 @@ describe('checkout (POST /pedidos)', () => {
         const resposta = await pedir(cliente.auth, {
             itens: [{ id_produto: produtos['SKU-101'], quantidade: 3 }, { id_produto: produtos['SKU-101'], quantidade: 2 }],
             observacao: 'Entregar pela manhã',
-            data_entrega_desejada: amanha(2)
+            data_entrega_desejada: primeiraDataEntrega()
         }).expect(201);
 
         const pedido = resposta.body.pedido;
         assert.equal(pedido.status, 'Aguardando Separação');
         assert.deepEqual(pedido.itens.map((i) => [i.sku, i.quantidade]), [['SKU-101', 5]]);
         assert.equal(pedido.endereco_entrega.cidade, 'São João da Boa Vista');
-        assert.equal(pedido.data_entrega_desejada, amanha(2));
+        assert.equal(pedido.data_entrega_desejada, primeiraDataEntrega());
         assert.equal(pedido.pode_cancelar, true);
         assert.equal(await estoqueDe('SKU-101'), antes - 5);
 
@@ -135,7 +141,7 @@ describe('checkout (POST /pedidos)', () => {
             itens: [{ id_produto: produtos['SKU-102'], quantidade: 1 }],
             data_entrega_desejada: amanha(0)
         }).expect(422);
-        assert.match(passado.body.mensagem, /entre amanhã/);
+        assert.match(passado.body.mensagem, /^Escolha um dia útil a partir de \d{2}\/\d{2}\.$/);
 
         const enderecoAlheio = await pedir(cliente.auth, {
             itens: [{ id_produto: produtos['SKU-102'], quantidade: 1 }],

@@ -9,10 +9,13 @@
   "scripts": {
     "start": "node server.js",
     "dev": "nodemon server.js",
+    "preparar": "node scripts/preparar.js",
     "migrar": "node scripts/migrar.js",
     "migrar:status": "node scripts/migrar.js --status",
     "schema:gerar": "node scripts/gerar-schema.js",
     "seed:catalogo": "node scripts/seed-catalogo.js",
+    "mapas:carregar": "node scripts/carregar-mapas.js",
+    "nomes:regerar": "node scripts/regerar-nomes.js",
     "seed:dev": "node scripts/seed-dev.js",
     "seed:demo": "node scripts/seed-demo.js",
     "uploads:mover": "node scripts/mover-uploads.js",
@@ -39,11 +42,11 @@
     "mysql2": "^3.23.3",
     "node-cron": "^4.6.0",
     "read-excel-file": "^9.3.15",
-    "sequelize": "^6.37.8"
+    "sequelize": "^6.37.8",
+    "write-excel-file": "^4.1.1"
   },
   "devDependencies": {
     "nodemon": "^3.1.14",
-    "supertest": "^7.3.1",
-    "write-excel-file": "^4.1.1"
+    "supertest": "^7.3.1"
   }
 }

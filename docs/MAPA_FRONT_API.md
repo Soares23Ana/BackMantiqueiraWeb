@@ -4,6 +4,8 @@ Situação de cada tela do front (`mantiqueira-react-front/mantiqueira-react`, e
 
 Todas as rotas abaixo ficam sob `/api/v1`, exceto quando indicado.
 
+> **Revisado em 01/12/2026 contra o código da API.** A coluna "Usa hoje" descreve o front como estava em 30/10/2026 (o repositório do front não foi conferido nesta revisão). Onde a API mudou desde então, o item está marcado como **Mudar**. Correções desta revisão: carrinho e favoritos **não** ficam mais no navegador (a API tem `/carrinho` e `/favoritos` desde a migration 018); o cliente **não** recebe `estoque` (só a faixa); a mensagem de login errado é "CNPJ ou senha incorretos."; todas as métricas têm rota (a tela decide o que mostrar).
+
 ## Resumo
 
 O front **já está ligado à API** em quase tudo: `src/api/client.ts` envia o token, trata erros no formato da API e um `401` leva ao login. Os dados simulados de `src/data/` foram removidos, exceto `brands.ts` (texto editorial das marcas, que continua no front de propósito). O que falta é recente na API e ainda não chegou ao front:
@@ -16,6 +18,13 @@ O front **já está ligado à API** em quase tudo: `src/api/client.ts` envia o t
 | Consulta de CEP e de CNPJ no cadastro | Cadastro | [4](#prioridades) |
 | Novos cadastros (contador, filtro) | Layout do gestor, Clientes, Painel | [5](#prioridades) |
 | Métricas ainda sem tela | Métricas | [6](#prioridades) |
+| Carrinho e favoritos no servidor (`/carrinho`, `/favoritos`) | Carrinho, Favoritos, botões de favoritar | [7](#prioridades) |
+| Datas de entrega só em dias úteis (`GET /pedidos/datas-entrega`) e `mensagem` por item no 409 | Checkout | [8](#prioridades) |
+| Notificações no site (sino) | Header, Minha conta | [9](#prioridades) |
+| Painel "O que precisa de atenção", pedidos parados, aviso por WhatsApp, lista de separação | Painel, Pedidos | [10](#prioridades) |
+| "Já comprei", "Mais pedidos", "Meus mais pedidos" | Catálogo | [11](#prioridades) |
+| Produtos parados | Métricas | [12](#prioridades) |
+| Importação completa em etapas (planilha + ZIP), mapas do ERP, `sem_foto`/`codigo_barras`, 4 avisos novos | Importação, Produtos, Painel, todas as imagens de produto | [13](#prioridades) |
 
 ## Decisões já tomadas
 
@@ -23,10 +32,14 @@ O front **já está ligado à API** em quase tudo: `src/api/client.ts` envia o t
 |---|---|---|
 | Valores financeiros | A API **não devolve valores** em pedidos, clientes, painel nem métricas. O `preco` do produto aparece só para a equipe. | Feito: painel, pedidos e exportações não têm valores. |
 | Grupo do cliente | Não existe no back (não há tabela de preço). | Feito: sem filtro nem coluna "Grupo". |
-| Favoritos | Ficam no navegador (`localStorage`); não há rota de favoritos. | Feito: ids em `mantiqueira.favoritos`; cada produto vem de `GET /produtos/:id` (`useProductsById`). |
+| Favoritos | **Na conta do cliente, no servidor** (`GET /favoritos`, `PUT`/`DELETE /favoritos/:id_produto`). Só com login de cliente. | **Mudar:** o front (30/10) ainda guardava em `mantiqueira.favoritos` no navegador. |
 | Exportar CSV | Montado no front, com os dados que ele já carregou. | Feito: `fetchAllPages` percorre as páginas (100 por vez) em Pedidos, Clientes e Produtos. |
 | Comentários no pedido | Não há rota de comentários. | Feito: `observacao` ao avançar o status, `motivo` no cancelamento, ambos no `historico`. |
-| Carrinho | Fica no navegador; não há rota de carrinho. | Feito: `mantiqueira.carrinho`. |
+| Carrinho | **Na conta do cliente, no servidor** (`GET`/`PUT`/`DELETE /carrinho`). Só com login de cliente; é a base dos carrinhos abandonados. | **Mudar:** o front (30/10) ainda guardava em `mantiqueira.carrinho`. |
+| Pedido | Só com login de cliente. | Feito. |
+| Cadastro de cliente | 100% automático, sem aprovação; tudo o que o cliente faz fica registrado (auditoria e histórico). | Feito. |
+| Estoque para o cliente | Nunca a quantidade exata: só `disponibilidade` e `faixa_estoque`, inclusive nas mensagens de erro. Só a equipe vê quantidades. | Conferir: não mostrar `estoque` ao cliente (a API não manda). |
+| Aviso de status do pedido | Duas camadas: **notificação no site automática** + **WhatsApp semiautomático** (a API monta mensagem e link; a equipe aperta enviar). API oficial do WhatsApp Business: futuro. | **Mudar:** telas novas (sino do cliente, botão "Avisar cliente" no gestor). |
 | Texto das marcas | A API não guarda conteúdo editorial. | `data/brands.ts` continua no front; os `id` já são os slugs da API. |
 
 ## O que vale para todas as telas
@@ -45,12 +58,15 @@ O front **já está ligado à API** em quase tudo: `src/api/client.ts` envia o t
 | Usa hoje | Endpoint |
 |---|---|
 | Telefone, WhatsApp, e-mail, horário, aviso do topo | `GET /configuracoes/publicas` |
+| **Novo (Footer):** nome, endereço e CNPJ da empresa, link do Instagram | `GET /configuracoes/publicas` → `nome_empresa`, `endereco_empresa`, `cnpj_empresa` (sem pontuação: formatar com `utils/cnpj.ts`, que já aceita o alfanumérico), `instagram_url` (abrir em nova aba). Cada um pode ser `null`: esconder o item |
 | Categorias do menu | `GET /categorias` |
 | Marcas | `GET /marcas` |
 | Campanhas ativas (selos e vitrine) | `GET /campanhas/ativas` |
 | Busca com sugestões | `GET /produtos/sugestoes?busca=` |
+| Sino de notificações (cliente logado) | `GET /minha-conta/notificacoes/contador` → `{ nao_lidas }` |
 
-- **Ligado:** tudo acima. O botão "Gestor" só aparece para a equipe.
+- **Ligado:** tudo acima, menos o sino. O botão "Gestor" só aparece para a equipe.
+- **Mudar:** para o cliente logado, um **sino** com o selo `nao_lidas` (consultar ao carregar e ao trocar de rota; é leve). Clicar leva à lista em Minha conta ([Notificações](#minha-conta-pagesaccount)). Visitante e equipe não chamam (a rota devolve `401`/`403`).
 - **Fixo no código:** os contatos padrão do Footer (usados só enquanto a configuração não carrega ou está vazia) e o logotipo.
 - **Mudar:** nada.
 
@@ -63,8 +79,15 @@ O front **já está ligado à API** em quase tudo: `src/api/client.ts` envia o t
 | Cliques em banner e campanha | `POST /eventos` |
 
 - **Ligado:** tudo. Sem banners no ar, mostra a abertura padrão (`Hero`).
-- **Fixo no código:** conteúdo de marketing de `Hero`, `ZoomBanner`, `Benefits` e `BrandPanels` (não vêm do CMS).
-- **Mudar:** nada obrigatório. Se a equipe quiser editar esses textos, usar os blocos do CMS (`GET /cms/blocos`), que hoje o público não consome.
+- **Fixo no código:** nada obrigatório; `BrandPanels` passa a poder vir de `home.marcas`.
+- **Mudar (novo): página inicial editável.** `GET /cms/blocos` (público, sem login) → `{ blocos: [{ chave, ativo, atualizado_em, conteudo }] }`, só com os blocos `home.*` ativos ([API: Página inicial](API.md#página-inicial-blocos-home)):
+  - `home.abertura` → `Hero`: `titulo`, `subtitulo`, botão (`botao_texto` + `botao_destino.link`, já no formato das rotas do site; `tipo: "link"` pode ser URL externa: abrir em nova aba) e até 3 `imagens` (carrossel ou a primeira).
+  - `home.faixa` → `ZoomBanner`: `titulo` e até 3 `imagens`.
+  - `home.beneficios` → `Benefits`: `itens` (1 a 3, `{ titulo, texto }`).
+  - `home.marcas` → `BrandPanels`: `itens` (até 12, já na ordem certa e só os ligados) de `{ marca_slug, marca: { id_marca, nome, slug }, texto, cor, imagem }`. Usar `marca.nome` como título do painel e `/marca/<marca.slug>` como link. `cor` é um id (`azul-escuro`, `azul`, `vermelho`, `verde`, `roxo`, `grafite`): o front mapeia para as cores do tema. `imagem` pode ser `null` (usar o padrão). Sem o bloco, manter os painéis fixos de hoje (o texto editorial de `data/brands.ts` pode virar o padrão).
+  - Bloco ausente (ou desligado) → manter o conteúdo padrão que já está no código. Campo vazio (`null`/`[]`) → esconder aquele elemento (ou usar o padrão).
+  - **Exibir sempre como texto** (`{texto}` no React, nunca `dangerouslySetInnerHTML`); a API já recusa HTML, mas o front não deve confiar só nisso. `subtitulo` e `texto` podem ter quebra de linha (`white-space: pre-line`).
+  - A resposta tem cache de 30 s: uma edição pode levar até 30 s para aparecer para quem já abriu a página.
 
 ### Catálogo (`pages/Catalog.tsx`)
 | Usa hoje | Endpoint |
@@ -72,8 +95,10 @@ O front **já está ligado à API** em quase tudo: `src/api/client.ts` envia o t
 | Lista, busca, categoria, marca, disponibilidade, ordenação e paginação | `GET /produtos` |
 | Contagens dos filtros | `GET /produtos/filtros` |
 
-- **Ligado:** tudo, com filtros na URL. Se o token for de cliente, o produto vem com `estoque`.
-- **Mudar:** nada.
+- **Ligado:** tudo, com filtros na URL. **Correção:** o cliente **não** recebe `estoque`; só `disponibilidade` e `faixa_estoque` (a equipe recebe `estoque`).
+- **Mudar (novo):**
+  - Ordenação **"Mais pedidos"** (`ordenar=mais_pedidos`, para todos).
+  - Para cliente logado: filtro **"Já comprei"** (`ja_comprei=true`) e ordenação **"Meus mais pedidos"** (`ordenar=meus_mais_pedidos`). Não mostrar esses dois para visitante (a API responde `401`) nem para a equipe (`403`). `ja_comprei` também vale em `GET /produtos/filtros`, para as contagens baterem.
 
 ### Marca (`pages/Brand.tsx`)
 | Usa hoje | Endpoint |
@@ -94,13 +119,12 @@ O front **já está ligado à API** em quase tudo: `src/api/client.ts` envia o t
 - **Mudar:** nada.
 
 ### Favoritos (`pages/Favorites.tsx`)
-- **Usa hoje:** `GET /produtos/:id` para cada id salvo; produto que volta `404` é ignorado.
-- **Ligado:** tudo. **Mudar:** nada.
+- **Usa hoje (30/10):** ids no `localStorage` e `GET /produtos/:id` para cada um.
+- **Mudar:** usar a API: `GET /favoritos?pagina=&limite=` (já vem no formato da vitrine), `PUT /favoritos/:id_produto` para favoritar e `DELETE /favoritos/:id_produto` para tirar (os dois idempotentes). Favoritar exige login de cliente: visitante vai para o login. Vale em qualquer aparelho.
 
 ### Carrinho (`pages/Cart.tsx`)
-- **Usa hoje:** `GET /produtos/:id` para conferir estoque, múltiplo e se o produto saiu de linha; `POST /eventos` `carrinho_adicionar`.
-- **Ligado:** tudo. Pede login de cliente; a equipe vê um aviso em vez do botão.
-- **Mudar:** nada.
+- **Usa hoje (30/10):** carrinho no `localStorage`, `GET /produtos/:id` para conferir múltiplo e disponibilidade; `POST /eventos` `carrinho_adicionar`.
+- **Mudar:** usar a API: `GET /carrinho` ao abrir, `PUT /carrinho` `{ itens: [{ id_produto, quantidade }] }` a cada mudança (substitui a lista inteira; `422` se o produto estiver inativo ou fora do múltiplo) e `DELETE /carrinho` para esvaziar. O checkout já apaga o carrinho do servidor. Pede login de cliente; a equipe vê um aviso em vez do botão. Sem isso, os **carrinhos abandonados** do gestor nunca aparecem.
 
 ### Checkout (`pages/Checkout.tsx`)
 | Usa hoje | Endpoint |
@@ -109,7 +133,8 @@ O front **já está ligado à API** em quase tudo: `src/api/client.ts` envia o t
 | Enviar o pedido | `POST /pedidos` `{ itens, id_endereco?, observacao?, data_entrega_desejada? }` |
 | Abertura do checkout | `POST /eventos` `checkout_iniciado` |
 
-- **Ligado:** tudo, inclusive `409 ITENS_INDISPONIVEIS` (lista os itens e oferece "Ajustar para N"/"Remover").
+- **Ligado:** tudo, inclusive `409 ITENS_INDISPONIVEIS` (lista os itens e oferece "Ajustar para N"/"Remover"). O 409 nunca traz a quantidade em estoque: "Ajustar para N" só faz sentido para `multiplo_de_venda` (N vem do `multiplo_venda`). **Mudar (novo):** mostrar o texto de `mensagem` de cada item ( para `estoque_insuficiente`: "Não temos essa quantidade disponível agora. Reduza a quantidade ou fale com a equipe.").
+- **Mudar (novo): data de entrega.** Carregar `GET /pedidos/datas-entrega` → `{ prazo_minimo_dias_uteis, primeira_data, ultima_data, datas }` e oferecer **só** as `datas` (dias úteis, sem feriados nacionais). O campo continua opcional. Data fora da lista: `422 VALIDACAO` no campo `data_entrega_desejada` ("Escolha um dia útil a partir de DD/MM.").
 - **Mudar:** **enviar o cabeçalho `Idempotency-Key`**. Hoje `api.post` não aceita cabeçalhos e o pedido vai sem a chave; se a rede falhar depois de o servidor gravar o pedido, o cliente reenvia e o pedido duplica. Gerar `crypto.randomUUID()` ao abrir o checkout, reenviar o mesmo valor nas novas tentativas e trocar só depois de um sucesso. Com a chave repetida, a API devolve o pedido já criado (`200`).
 
 ### Login (`pages/Login.tsx`, `context/AuthContext.tsx`)
@@ -120,6 +145,7 @@ O front **já está ligado à API** em quase tudo: `src/api/client.ts` envia o t
 | Esqueci a senha | `POST /auth/redefinicao-senha/solicitar` `{ documento }` (CNPJ com ou sem pontuação) → sempre a mesma mensagem (`200`); o pedido aparece no painel da equipe. Depois a pessoa recebe o link pelo WhatsApp e usa a página [Redefinir senha](#redefinir-senha-pagesresetpasswordtsx-rota-nova-redefinir-senha) |
 
 - **Ligado:** tela única; a equipe vai para `/gestor`, o cliente para `/minha-conta` (ou para onde estava). `429 MUITAS_TENTATIVAS` tem mensagem própria. "Esqueci a senha" orienta a falar com a equipe.
+- **Mudou na API:** a mensagem de credencial errada agora é "CNPJ ou senha incorretos." (mesmo `401 CREDENCIAIS_INVALIDAS`). O `429` agora também acontece depois de 10 falhas **no mesmo CNPJ/e-mail**, de qualquer IP, com a mesma resposta: o front não precisa mudar nada. O limite por IP passou a contar por **par IP + CNPJ** (clientes na mesma rede não se travam mais), com uma trava larga de 100 falhas por IP; mesma resposta, nada muda no front.
 - **Mudar:** a regra de e-mail ou CNPJ. Hoje `Login.tsx` trata como e-mail qualquer texto com letra (`/[@a-z]/i`), então um **CNPJ alfanumérico** seria tratado como e-mail e perderia a máscara. A regra da API é só o `@`: com `@` é e-mail da equipe; sem `@` é CNPJ. Ver [CNPJ alfanumérico](#cnpj-alfanumérico).
 
 ### Redefinir senha (`pages/ResetPassword.tsx`, rota nova `/redefinir-senha`)
@@ -193,8 +219,10 @@ Os dois `422` vêm com `detalhes: [{ campo: "cnpj", mensagem }]`. **O front já 
 | Dados | `GET`/`PATCH /minha-conta` |
 | Endereços | `GET`/`POST /minha-conta/enderecos`, `PATCH`/`DELETE /minha-conta/enderecos/:id` (inclui tornar principal) |
 | Senha | `PATCH /minha-conta/senha` `{ senha_atual, nova_senha }` |
+| Notificações (nova) | `GET /minha-conta/notificacoes?pagina=&limite=` → `{ notificacoes, nao_lidas, paginacao }`; `PATCH /minha-conta/notificacoes/:id/lida`; `POST /minha-conta/notificacoes/marcar-todas-lidas` |
 
-- **Ligado:** tudo.
+- **Ligado:** tudo, menos as notificações.
+- **Mudar (novo):** tela **Notificações**: lista (`titulo`, `mensagem`, `criado_em`, destaque quando `lida` é `false`), cada item leva ao pedido `id_pedido` e marca como lido (`PATCH .../lida`, que devolve o novo `nao_lidas` para o sino); botão "Marcar todas como lidas". As notificações nascem sozinhas a cada mudança de status do pedido.
 - **Mudar:** a troca de senha. Depois do `200`, **o token atual deixa de valer** (todos os emitidos antes da troca). Hoje `Password.tsx` mostra "Senha alterada." e continua na tela; a próxima requisição recebe `401` e a pessoa cai no login com "Sua sessão expirou", sem entender por quê. Melhor: depois do sucesso, chamar `logout()` e levar a `/entrar` com a mensagem "Senha alterada. Entre novamente com a senha nova."
 
 ## Área do gestor
@@ -204,28 +232,37 @@ Todas as rotas exigem token da **equipe** (`RequireRole` no front). A tela Equip
 ### Barra lateral (`pages/manager/ManagerLayout.tsx`)
 - **Usa hoje:** `GET /painel/contadores` a cada troca de rota, para os selos de Pedidos e Produtos (`estoque_baixo`). **Mudar:** o selo de Pedidos passa a ler `pedidos_novos` (pedidos ainda não vistos pela equipe; cai quando alguém abre o pedido) em vez de `pedidos_pendentes`, que continua na API para o Painel.
 - **Mudar:** ler também `clientes_novos_7_dias` e mostrá-lo como selo de "Clientes" (a interface `Contadores` só declara os dois campos antigos).
+- **Novos campos em `/painel/contadores`:** `pedidos_parados` e `avisos_total` (número de itens da caixa "O que precisa de atenção"; bom para um selo no "Painel").
 
 ### Painel (`pages/manager/Overview.tsx`)
 | Bloco | Endpoint |
 |---|---|
-| Pedidos pendentes, estoque baixo, clientes ativos | `GET /painel` |
+| Pedidos pendentes, estoque baixo, clientes ativos | `GET /painel` (`clientes_ativos`; o clique no card "Clientes ativos" leva à lista com `GET /clientes?ativo=true`) |
 | Pedidos para separar | `GET /pedidos?status=Aguardando Separação,Em Separação&limite=6` |
 | Alertas de reposição (com sugestão de compra) | `GET /painel/alertas-reposicao` |
 
 - **Ligado:** tudo, sem valores financeiros.
 - **Mudar:** incluir um card "Novos cadastros (7 dias)" com `clientes_novos_7_dias` de `GET /painel/contadores`, levando a `/gestor/clientes` com o filtro de novos.
+- **Mudar (novo):** caixa **"O que precisa de atenção"** com `GET /painel/avisos` → `{ total, avisos: [{ tipo, quantidade, titulo, detalhe, rota }] }`. Mostrar `titulo`, `quantidade` e `detalhe`; o clique navega para `rota` (já é a rota do front: `/gestor/produtos?atencao=repor`, `/gestor/pedidos?parado=true`, `/gestor/clientes?novos=7`, `/gestor/clientes`). Lista vazia: "Tudo em dia". As telas de destino precisam ler esses parâmetros da URL (`atencao=repor`, `parado=true`, `novos=7`).
+- **Mudar (novo, importação completa):** 4 tipos a mais na mesma lista, só quando houver: `produto_sem_foto` (rota `/gestor/produtos?atencao=sem_foto`), `produto_sem_categoria` (`/gestor/produtos?atencao=sem_categoria`), `mapa_pendente` (`/gestor/importacao?aba=mapas`) e `importacao_aguardando` (`/gestor/importacao`). `avisos_total` de `/painel/contadores` já os inclui.
 
 ### Pedidos (`pages/manager/Orders.tsx`)
 | Ação | Endpoint |
 |---|---|
 | Lista, busca, status e paginação | `GET /pedidos?status=&busca=&visto=&pagina=&limite=` (cada pedido traz `visto` e `visto_em`; `visto=false` lista só os não vistos; destacar os não vistos na lista) |
+| Faixa de status com os números (abas/chips) | `GET /pedidos/contagens?de=&ate=&busca=` → `{ por_status: { "Aguardando Separação": N, ... }, total, novos, parados }` |
 | Detalhe com linha do tempo | `GET /pedidos/:id` (`historico`, `proximo_status`, `pode_cancelar`). Abrir o detalhe marca o pedido como visto para toda a equipe: depois de abrir, o front deve rebuscar `GET /painel/contadores` para o selo cair |
 | Avançar status (com observação opcional) | `PATCH /pedidos/:id/status` `{ status, observacao? }` |
 | Cancelar (motivo obrigatório) | `POST /pedidos/:id/cancelar` `{ motivo }` |
 | Exportar CSV | `GET /pedidos` em todas as páginas |
 
 - **Ligado:** tudo. A API aceita `PUT` e `PATCH` no status; o front usa `PATCH`.
-- **Mudar:** nada.
+- **Mudar (novo):**
+  - **Faixa de contagens:** mostrar os números de cada status, `total`, `novos` (não vistos) e `parados` com `GET /pedidos/contagens`, passando o mesmo `de`, `ate` e `busca` da lista (sem o `status`: a faixa mostra sempre todos os status do período). Rebuscar ao mudar período/busca, depois de avançar ou cancelar um pedido e depois de abrir um pedido não visto.
+  - **Pedidos parados:** filtro `parado=true` em `GET /pedidos` (combina com os outros) e campo `parado` em cada pedido (destacar). A tela deve abrir com o filtro quando a URL tiver `?parado=true` (vem do painel).
+  - **Avisar cliente pelo WhatsApp:** botão no detalhe → `POST /pedidos/:id/avisar-cliente` → `{ telefone_whatsapp, mensagem, link }`; abrir `link` numa nova aba. Mostrar "Cliente avisado" quando `cliente_avisado` for `true` (vale para o status atual; muda o status, volta a `false`). `422 TELEFONE_INVALIDO`: mostrar a `mensagem` da API.
+  - **Folha de separação de vários pedidos:** botão "Imprimir lista de separação" → `GET /pedidos/lista-separacao?status=` (padrão `Aguardando Separação`) → `{ gerado_em, total_pedidos, itens, pedidos }`; imprimir itens (sku, nome, marca, `quantidade_total`, múltiplo, de quais pedidos) e a lista de pedidos (cliente, data desejada, observação).
+  - **Folha de um pedido:** tudo já vem em `GET /pedidos/:id` (cliente com `nome_exibicao`, CNPJ e telefone; endereço; observação; data desejada; itens com sku, nome e quantidade).
 
 ### Produtos (`pages/manager/Products.tsx`, `Taxonomies.tsx`)
 | Ação | Endpoint |
@@ -233,14 +270,17 @@ Todas as rotas exigem token da **equipe** (`RequireRole` no front). A tela Equip
 | Lista (inclusive inativos), busca, filtros e paginação | `GET /produtos?incluir_inativos=true&...` |
 | Categorias e marcas (listar, criar, renomear, ativar, excluir) | `/categorias` e `/marcas` (`GET`, `POST`, `PATCH`, `DELETE`, com `incluir_inativos=true`) |
 | Criar e editar produto | `POST /produtos`, `PATCH /produtos/:id` |
-| Foto do produto | `POST /produtos/:id/imagem` (multipart); colar link: `POST /produtos/:id/imagem/link` (`{ url }`); envio em lote por ZIP (nome do arquivo = SKU): `POST /produtos/imagens/lote` (multipart: `arquivo`, `substituir`) |
+| Foto do produto | `POST /produtos/:id/imagem` (multipart); colar link: `POST /produtos/:id/imagem/link` (`{ url }`); envio em lote por ZIP (nome do arquivo = SKU ou código de barras): `POST /produtos/imagens/lote` (multipart: `arquivo`, `substituir`) |
+| Fila de produtos sem foto | `GET /produtos/sem-foto?busca=&pagina=&limite=` → `{ produtos: [{ id_produto, sku, codigo_barras, nome, marca, categoria, subcategoria, ativo }], paginacao }` |
 | Ativar/desativar | `PATCH /produtos/:id` `{ ativo }` |
 | Ajustar estoque (observação obrigatória) | `PATCH /produtos/:id/estoque` |
 | Histórico de estoque | `GET /produtos/:id/movimentacoes?limite=30` |
 | Exportar CSV | `GET /produtos` em todas as páginas |
 
 - **Ligado:** tudo. O ajuste exige observação de 3 a 500 caracteres, como a API pede.
-- **Mudar:** nada.
+- **Mudar:** abrir já filtrado nos produtos para repor quando a URL tiver `?atencao=repor` (vem do painel; use `GET /painel/alertas-reposicao` ou a ordenação `ordenar=estoque`).
+- **Mudar (novo):** `?atencao=sem_foto` → `GET /produtos?incluir_inativos=true&sem_foto=true` (ou a fila `GET /produtos/sem-foto`); `?atencao=sem_categoria` → `GET /produtos?incluir_inativos=true&sem_categoria=true`. Campo `codigo_barras` no formulário (`POST`/`PATCH /produtos`, texto só com dígitos; `409 CODIGO_BARRAS_DUPLICADO`, `422` com a mensagem do dígito verificador); a busca já acha pelo código. A equipe recebe também `categoria_erp` e `fabricante_erp` (só leitura).
+- **Todas as imagens de produto (loja e gestor):** produto sem foto vem com `imagem_url: null` e `sem_foto: true` (vitrine, detalhe, sugestões, carrinho, pedidos). O front desenha a imagem padrão; a API não manda imagem padrão.
 
 ### Importação (`pages/manager/Imports.tsx`)
 | Ação | Endpoint |
@@ -249,12 +289,35 @@ Todas as rotas exigem token da **equipe** (`RequireRole` no front). A tela Equip
 | Histórico | `GET /produtos/importacoes?tipo=&pagina=&limite=` |
 | Detalhe de uma importação | `GET /produtos/importacoes/:id` |
 
-- **Ligado:** tudo. **Mudar:** nada.
+- **Ligado:** o fluxo antigo acima (continua valendo, com as mesmas regras).
+- **Mudar (novo): importação completa em etapas** ([API §21](API.md#21-importação-completa)). Sugestão de abas: "Nova importação", "Histórico" e "Mapas" (`?aba=mapas`, destino do aviso `mapa_pendente`).
+
+| Etapa | Endpoint |
+|---|---|
+| Baixar modelos | `GET /importacoes/modelos/completo.xlsx`, `/importacoes/modelos/estoque.xlsx` |
+| Enviar | `POST /importacoes/previa` (multipart: `planilha`, `zip?`, `substituir_fotos?`, `categoria_como?`) → `201` estado |
+| Prévia (resumo, pendências, erros, avisos) | `GET /importacoes/:id` |
+| Linhas (abas por filtro) | `GET /importacoes/:id/linhas?filtro=todas\|novos\|atualizados\|erros\|nome_pendente\|sem_foto&pagina=&limite=` |
+| Corrigir nome de uma linha | `PATCH /importacoes/:id/linhas/:linha` `{ nome }` |
+| Resolver pendências | mapas abaixo; depois `POST /importacoes/:id/reanalisar` (`{ categoria_como }` quando `interpretacao_categoria = "ambigua"`) |
+| Confirmar | `POST /importacoes/:id/confirmar` `{ carga_completa? }` → `202`; acompanhar `GET /importacoes/:id` (`progresso: { etapa, feito, total }`) a cada 1 a 2 s até `concluida`/`falha` |
+| Cancelar prévia | `POST /importacoes/:id/cancelar` |
+| Desfazer | `POST /importacoes/:id/desfazer` (mostrar o botão só com `pode_desfazer: true`; `409 NAO_PODE_DESFAZER` traz o motivo em `mensagem`, que deve ser mostrado). Volta **um passo só**: depois de desfazer um lote, o anterior não pode ser desfeito (intencional; a mensagem explica) |
+| Relatório | `GET /importacoes/:id/relatorio.csv` |
+| Histórico dos lotes | `GET /importacoes?pagina=&limite=` |
+| Mapas | `GET/POST /mapas/categorias-erp`, `PUT/DELETE /mapas/categorias-erp/:id`; `GET/POST /mapas/fabricantes`, `PUT/DELETE /mapas/fabricantes/:id` (`id_marca` ou `nome_marca_nova`); `GET/POST /mapas/abreviacoes`, `PUT/DELETE /mapas/abreviacoes/:id`; **regras de marca por nome** `GET/POST /mapas/marcas-nome`, `PUT/DELETE /mapas/marcas-nome/:id` (`{ palavra, id_marca, prioridade?, ativo? }`; com `aplicar_aos_produtos` a resposta traz também `ignorados_editados_a_mao` e `aviso`, que deve ser mostrado). `aplicar_aos_produtos: true` corrige os produtos já importados (resposta com `atualizados`). **Abreviações:** a palavra pode ter espaço (`GEL D.`); ao salvar, oferecer "reaplicar nos produtos já importados" (`aplicar_aos_produtos: true`, também num `PUT` só com ele): gera de novo o nome de quem **não** teve o nome editado à mão e devolve `atualizados` |
+
+- **Mudar (novo):** coluna "Origem da marca" nas linhas: `origem_marca` = `planilha`, `regra_nome` (regra por palavra no nome), `mapa_fabricante`, `fabricante` (marca com o nome do fabricante; destacar); vem sempre preenchido, em toda linha. No resumo, mostrar `resumo.origem_marca` (contagem por origem), `resumo.marcas_criadas` (número) e `resumo.marcas_criadas_nomes` (até 30 nomes das marcas que serão criadas); o aviso correspondente já vem em `avisos`. Nova aba "Regras de marca" em Mapas, com a lista em `GET /mapas/marcas-nome` (já na ordem de decisão).
+- Coluna "Origem da categoria" nas linhas: `origem_categoria` = `planilha` (veio da planilha), `mapa_erp` (pelo mapa do ERP), `mantida` (produto existente que manteve a categoria que já tinha) ou `sem_categoria` (destacar).
+- Pendências **não bloqueiam** a confirmação: mostrar como alerta ("35 produtos ficarão sem categoria"), não como erro. Só `interpretacao_categoria = "ambigua"` impede confirmar (`422 CATEGORIA_AMBIGUA`): perguntar "A coluna CATEGORIA é do ERP ou do site?".
+- `409 IMPORTACAO_EM_ANDAMENTO`: "Outra importação está em andamento"; o lote continua em prévia.
+- Envio grande (ZIP de até 200 MB): mostrar progresso do upload no navegador; o Nginx precisa liberar o tamanho (guia técnico).
 
 ### Clientes (`pages/manager/Customers.tsx`)
 | Ação | Endpoint |
 |---|---|
-| Lista, busca e "só CNPJ pendente" | `GET /clientes?busca=&sem_cnpj=true&pagina=&limite=` |
+| Lista, busca, "só CNPJ pendente" e ativos/inativos | `GET /clientes?busca=&sem_cnpj=true&ativo=true|false&pagina=&limite=` (`ativo` combina com `busca`, `novos_dias` e `sem_cnpj`; chip "Inativos" = `ativo=false`) |
+| Números dos chips (Todos, Novos 7 dias, Sem CNPJ, Pedido de senha, Inativos) | `GET /clientes/contagens?busca=` → `{ total, novos_7_dias, sem_cnpj, com_pedido_senha, inativos }`. Passar a mesma `busca` da lista e **não** o chip escolhido; rebuscar ao mudar a busca, ativar/desativar um cliente e atender/dispensar um pedido de senha |
 | Ativar/desativar | `PUT /clientes/:id` `{ ativo }` |
 | Detalhes e edição | `GET /clientes/:id/detalhes`, `PUT /clientes/:id` |
 | Senha temporária | `PUT /clientes/:id/senha` `{ senha }` |
@@ -278,24 +341,38 @@ Todas as rotas exigem token da **equipe** (`RequireRole` no front). A tela Equip
 | Reordenar | `PUT /cms/ordem` `{ ids }` |
 | Excluir banner | `DELETE /cms/:id` |
 | Blocos de conteúdo | `GET /cms/blocos`, `PUT /cms/blocos/:chave`, `DELETE /cms/blocos/:chave` |
-| Configurações (contatos, aviso do topo, meta de reposição) | `GET /configuracoes`, `PUT /configuracoes/:chave` |
+| Editor da página inicial | `GET /cms/blocos` (com token da equipe: todos, sem cache), `PUT /cms/blocos/home.abertura` | `home.faixa` | `home.beneficios` `{ conteudo, ativo? }`, `PATCH` `{ ativo }`, `DELETE`; imagens: `POST /cms/imagens` (multipart `arquivo`, JPG/PNG/WEBP até 2 MB) → `{ url }`, depois mandar a `url` em `conteudo.imagens` |
+| Configurações (contatos, aviso do topo, meta de reposição, `horas_pedido_parado`, `prazo_minimo_dias_uteis`) | `GET /configuracoes`, `PUT /configuracoes/:chave` |
 
-- **Ligado:** tudo. **Mudar:** nada. Os blocos são editados aqui, mas a loja ainda não os mostra (ver Home).
+- **Ligado:** tudo (banners, blocos, configurações).
+- **Mudar (novo):** formulário "Marcas da página inicial" (`PUT /cms/blocos/home.marcas`): lista reordenável (a ordem enviada é a exibida) de até 12 itens com marca (seletor de `GET /marcas`, enviar o `slug`), texto (até 140), cor (6 opções fixas), imagem (`POST /cms/imagens` ou escolher a foto de um produto da marca: `GET /produtos?marca=<slug>` e enviar o `imagem_url` dele) e um liga/desliga por item. Erros: `conteudo.itens[N].marca_slug` (marca inexistente, inativa ou repetida), `.cor`, `.imagem`.
+- **Mudar (novo):** em Configurações, os campos "Nome da empresa" (até 120), "Endereço" (até 200), "CNPJ da empresa" (máscara do CNPJ alfanumérico) e "Instagram" (só `https://instagram.com/...` ou `https://www.instagram.com/...`), todos opcionais, com `PUT /configuracoes/:chave` `{ valor }`. Se a tela lista chaves fixas, incluir as quatro.
+- **Mudar (novo):** tela "Página inicial" com três formulários (Abertura, Faixa, Benefícios). Limites para mostrar no formulário: títulos 90 (benefício 40), subtítulo 220, botão 30, texto do benefício 120; até 3 imagens por bloco e 3 benefícios. Destino do botão: o mesmo seletor dos banners (`tipo_destino` + `id_destino` ou `link`). Erros `422` trazem `detalhes[].campo` com o caminho (ex.: `conteudo.itens[1].titulo`) para marcar o campo certo. Os caracteres `<` e `>` são recusados.
+- **Mudar:** as duas configurações novas aparecem sozinhas em `GET /configuracoes` (com descrição); se a tela lista chaves fixas, incluir `horas_pedido_parado` (1 a 720 horas) e `prazo_minimo_dias_uteis` (1 a 15 dias úteis).
 
 ### Campanhas (`pages/manager/Campaigns.tsx`)
 - **Usa hoje:** `GET /campanhas?situacao=`, `POST /campanhas`, `PATCH /campanhas/:id` (editar e encerrar, com `fim_em`), `DELETE /campanhas/:id`, e `GET /produtos?busca=` para escolher os produtos.
 - **Ligado:** tudo. **Mudar:** nada.
 
 ### Métricas (`pages/manager/Metrics.tsx`)
+Cada bloco da tela e a rota que o serve (todas existem na API e aceitam `de`/`ate`, exceto as que usam `dias`):
+
 | Bloco | Endpoint |
 |---|---|
-| Indicadores e navegação | `GET /metricas/resumo?de=&ate=` |
-| Termos buscados e sem resultado | `GET /metricas/buscas` |
-| Produtos mais pedidos | `GET /metricas/produtos-mais-pedidos` |
-| Clientes sem comprar | `GET /metricas/clientes-inativos?dias=` |
+| Resumo (indicadores e navegação) | `GET /metricas/resumo?de=&ate=` |
+| Visitantes por dia | `GET /metricas/visitantes` |
+| Funil de compra | `GET /metricas/funil` |
+| Produtos vistos | `GET /metricas/produtos-vistos?limite=` |
+| Banners e campanhas | `GET /metricas/banners-campanhas` |
+| Pedidos por dia | `GET /metricas/pedidos-por-dia` |
+| Ciclo do pedido | `GET /metricas/ciclo-pedido` |
+| Buscas (termos e sem resultado) | `GET /metricas/buscas?limite=` |
+| Mais pedidos | `GET /metricas/produtos-mais-pedidos?limite=` |
+| Clientes inativos (com `telefone` e `ultimo_pedido_em`) | `GET /metricas/clientes-inativos?dias=&pagina=` |
+| Produtos parados (novo) | `GET /metricas/produtos-parados?dias=30&pagina=&limite=` (`dias` de 7 a 365) → `{ dias, produtos: [{ sku, nome, marca, estoque, ultimo_pedido_em }], paginacao }` |
 
-- **Ligado:** os quatro acima.
-- **Mudar (opcional):** a API tem outras cinco métricas que nenhuma tela usa: `/metricas/funil`, `/metricas/produtos-vistos`, `/metricas/banners-campanhas`, `/metricas/pedidos-por-dia` e `/metricas/ciclo-pedido`. Decidir quais valem uma tela.
+- **Ligado (30/10):** resumo, buscas, mais pedidos e clientes inativos.
+- **Mudar:** ligar os blocos que a tela tiver e ainda não usam a API, e o bloco novo "Produtos parados" (`ultimo_pedido_em: null` = nunca pedido). Nenhuma métrica tem valores financeiros.
 
 ### Equipe (`pages/manager/Team.tsx`)
 - **Usa hoje:** `GET /admin/usuarios?tipo=equipe`, `POST /admin/usuarios`, `PATCH /admin/usuarios/:id`. Exige `pode_gerenciar_equipe`.
@@ -324,3 +401,10 @@ Do que mais bloqueia ao que menos bloqueia:
 4. **Consulta de CEP e de CNPJ no cadastro.** Não bloqueia (o cadastro aceita o endereço digitado à mão), mas reduz erros de digitação, deixa a pessoa conferir a empresa antes de enviar e evita um `422` à toa. Os textos sugeridos para os erros novos podem entrar junto.
 5. **Novos cadastros no gestor** (selo do menu, card do painel e filtro em Clientes). A equipe consegue trabalhar sem, mas hoje não vê quem acabou de se cadastrar.
 6. **Telas para as outras métricas** e **blocos do CMS na loja**. A API já entrega; falta decidir se a equipe quer ver ou editar isso.
+7. **Carrinho e favoritos no servidor.** Hoje (front de 30/10) ficam no navegador: somem ao trocar de aparelho e os carrinhos abandonados do gestor nunca aparecem.
+8. **Checkout: datas úteis e `mensagem` do 409.** Sem a lista de `GET /pedidos/datas-entrega`, o cliente escolhe sábado ou feriado e recebe `422`. O texto `mensagem` de cada item do 409 já vem pronto.
+9. **Notificações no site** (sino e tela em Minha conta).
+10. **Gestor: caixa "O que precisa de atenção", pedidos parados, "Avisar cliente" e lista de separação.**
+11. **Catálogo: "Já comprei", "Mais pedidos" e "Meus mais pedidos".**
+12. **Métricas: produtos parados.**
+13. **Importação completa e mapas do ERP** (nova): tela de importação em etapas, aba de mapas, fila de fotos, filtros `atencao=sem_foto`/`sem_categoria`, campo `codigo_barras` e imagem padrão quando `sem_foto`. Não bloqueia a loja; sem ela a equipe continua com o `POST /produtos/importar`.

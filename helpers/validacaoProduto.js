@@ -1,9 +1,11 @@
 const { ErroApi } = require('../lib/erros');
 const { ehCaminhoOuUrlSegura } = require('../lib/texto');
+const { normalizarCodigoBarras } = require('../lib/codigoBarras');
 
 const PADRAO_SKU = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;
 const CAMPOS_PRODUTO = [
     'sku',
+    'codigo_barras',
     'nome',
     'descricao',
     'destaques',
@@ -76,6 +78,15 @@ function validarDadosProduto(corpo, { parcial = false, permitirEstoque = false }
             erros.push({ campo: 'sku', mensagem: 'O SKU deve conter apenas letras, números, ponto, hífen ou sublinhado.' });
         }
         dados.sku = sku;
+    }
+    if (enviado('codigo_barras')) {
+        if (corpo.codigo_barras !== null && typeof corpo.codigo_barras !== 'string') {
+            erros.push({ campo: 'codigo_barras', mensagem: 'O código de barras deve ser texto (só números) ou null.' });
+        } else {
+            const lido = normalizarCodigoBarras(corpo.codigo_barras);
+            if (lido.erro) erros.push({ campo: 'codigo_barras', mensagem: lido.erro });
+            else dados.codigo_barras = lido.valor;
+        }
     }
     if (enviado('nome')) dados.nome = texto(corpo.nome, 'nome', 150, erros, { obrigatorio: true });
     if (enviado('descricao')) dados.descricao = texto(corpo.descricao, 'descricao', 5000, erros);

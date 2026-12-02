@@ -1,5 +1,6 @@
 // Limite de login mais alto neste arquivo para os testes não esbarrarem nele antes do teste específico.
 process.env.LOGIN_LIMITE = '40';
+process.env.LOGIN_LIMITE_IP = '80';
 process.env.CADASTRO_LIMITE = '100';
 
 const { test, before, after, describe } = require('node:test');
@@ -39,7 +40,7 @@ const cadastroValido = (extra = {}) => ({
 const login = (identificador, senha = SENHA) =>
     request(app).post('/api/v1/auth/login').send({ identificador, senha });
 
-const CREDENCIAIS_INVALIDAS = { sucesso: false, mensagem: 'Credenciais inválidas.', codigo: 'CREDENCIAIS_INVALIDAS' };
+const CREDENCIAIS_INVALIDAS = { sucesso: false, mensagem: 'CNPJ ou senha incorretos.', codigo: 'CREDENCIAIS_INVALIDAS' };
 
 before(async () => {
     ({ app, sequelize } = await prepararApp());
@@ -634,14 +635,19 @@ describe('perfis cliente/equipe e pode_gerenciar_equipe', () => {
 });
 
 describe('limite de tentativas de login', () => {
-    test('bloqueia o IP depois de muitas falhas, inclusive tentativas corretas', async () => {
+    test('clientes diferentes no mesmo IP não se bloqueiam pelo limite por par; a trava larga por IP (LOGIN_LIMITE_IP) sim', async () => {
         let status;
         let tentativas = 0;
         do {
             tentativas += 1;
-            ({ status } = await login(CNPJ_4, 'errada'));
-        } while (status === 401 && tentativas <= config.limites.login + 1);
+            // Um identificador diferente a cada tentativa: nem o par IP + identificador nem o identificador chegam ao limite.
+            ({ status } = await login(`ninguem${tentativas}@mantiqueira.com`, 'errada'));
+        } while (status === 401 && tentativas <= config.limites.loginIp + 1);
         assert.equal(status, 429);
+        // Passou do antigo limite por IP (LOGIN_LIMITE) sem bloquear: quem trava é o LOGIN_LIMITE_IP.
+        assert.ok(config.limites.loginIp > config.limites.login);
+        // (As falhas dos testes anteriores deste arquivo também contam na trava por IP.)
+        assert.ok(tentativas > config.limites.login, `bloqueou com ${tentativas} tentativas`);
         const bloqueado = await login('ana@mantiqueira.com').expect(429);
         assert.equal(bloqueado.body.codigo, 'MUITAS_TENTATIVAS');
     });

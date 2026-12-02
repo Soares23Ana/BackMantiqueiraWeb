@@ -11,6 +11,12 @@ router.get(
     painelControlador.obterAlertasReposicao
 );
 router.get(
+    '/avisos',
+    autenticarToken,
+    exigirEquipe,
+    painelControlador.obterAvisos
+);
+router.get(
     '/contadores',
     autenticarToken,
     exigirEquipe,
